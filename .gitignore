@@ -1,0 +1,17 @@
+# Supplied HBook source (proprietary, copyrighted third-party code).
+# Keep it out of version control: it is read-only reference material.
+hbook.zip
+hbook/
+*.zip
+
+# Extracted audit worktrees
+/tmp/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editor/OS noise
+.DS_Store
+*.swp
