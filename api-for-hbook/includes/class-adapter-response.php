@@ -45,10 +45,13 @@ final class AdapterResponse
             return ['outcome' => self::OUTCOME_INVALID];
         }
         $decoded = json_decode($body, true);
-        if (!is_array($decoded)) {
+        if (!is_array($decoded) || !array_key_exists('success', $decoded)) {
             return ['outcome' => self::OUTCOME_INVALID];
         }
 
+        // Wire reality: the handler JSON-encodes through HbUtils::hb_esc()
+        // (esc_html), so booleans arrive stringified — "1" on success, ""
+        // on failure (docs/phase-0/03 §3.3).
         if (!empty($decoded['success'])) {
             $resaId = $decoded['resa_id'] ?? null;
             $reference = $decoded['alphanum_id'] ?? null;
@@ -62,12 +65,11 @@ final class AdapterResponse
             ];
         }
 
-        if (($decoded['success'] ?? null) !== false) {
-            // JSON, but not a handler response shape at all.
+        $message = (string) ($decoded['error_msg'] ?? '');
+        if ($message === '') {
+            // Failure without a message is not a handler response shape.
             return ['outcome' => self::OUTCOME_INVALID];
         }
-
-        $message = (string) ($decoded['error_msg'] ?? '');
         $code = $errorMap[$message] ?? 'booking_failed';
         return [
             'outcome' => self::OUTCOME_REJECTED,

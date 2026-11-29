@@ -22,7 +22,6 @@ final class HBookBridge implements HBookGateway
 
     private ?object $hbdb = null;
     private ?object $utils = null;
-    private ?object $priceCalc = null;
 
     /**
      * Verify HBook is present at the tested version and all required entry
@@ -60,6 +59,12 @@ final class HBookBridge implements HBookGateway
             ['HbUtils', 'deposit'],
             ['HbUtils', 'round_price'],
             ['HbPriceCalc', 'get_price'],
+            // Write-path entry points (Phase 2).
+            ['HbDataBaseActions', 'get_single'],
+            ['HbDataBaseActions', 'get_resa_by_alphanum'],
+            ['HbDataBaseActions', 'update_resa_status'],
+            ['HbDataBaseActions', 'get_customer_form_fields'],
+            ['HbDataBaseActions', 'get_additional_booking_info_form_fields'],
         ];
         foreach ($required as [$class, $method]) {
             if (!method_exists($class, $method)) {
@@ -113,14 +118,15 @@ final class HBookBridge implements HBookGateway
     }
 
     /**
+     * Fresh HbPriceCalc per call: its constructor snapshots all rates
+     * (price-calc.php:15), so a cached instance would price against stale
+     * data after any rate change. The website constructs it per request too.
+     *
      * @return object HbPriceCalc
      */
     public function priceCalc()
     {
-        if ($this->priceCalc === null) {
-            $this->priceCalc = new \HbPriceCalc($this->db(), $this->utils(), $this->utils()->get_strings());
-        }
-        return $this->priceCalc;
+        return new \HbPriceCalc($this->db(), $this->utils(), $this->utils()->get_strings());
     }
 
     // ------------------------------------------------------------------
@@ -237,6 +243,103 @@ final class HBookBridge implements HBookGateway
     public function getCurrency(): string
     {
         return (string) \get_option('hb_currency');
+    }
+
+    // ------------------------------------------------------------------
+    // Write-path accessors (Phase 2)
+    // ------------------------------------------------------------------
+
+    /**
+     * Reservation row by id (post-create read-back, brief v2 §7.3).
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getResa(int $resaId): ?array
+    {
+        $row = $this->db()->get_single('resa', $resaId);
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * Reservation row by guest-facing reference (alphanum_id).
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getResaByReference(string $reference): ?array
+    {
+        $row = $this->db()->get_resa_by_alphanum($reference);
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * Customer row (id, email, info JSON) for authorized reservation reads.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getCustomer(int $customerId): ?array
+    {
+        $row = $this->db()->get_single('customers', $customerId);
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * Customer id for an email (upsert key), 0 when unknown.
+     */
+    public function getCustomerId(string $email): int
+    {
+        return (int) $this->db()->get_customer_id($email);
+    }
+
+    /**
+     * Safe status transition (quote-drift cleanup, docs/phase-0/08).
+     */
+    public function updateResaStatus(int $resaId, string $status): void
+    {
+        $this->db()->update_resa_status($resaId, $status);
+    }
+
+    /**
+     * Configured customer form fields (validation + adapter mapping).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function getCustomerFormFields(): array
+    {
+        /** @var list<array<string, mixed>> $fields */
+        $fields = $this->db()->get_customer_form_fields();
+        return $fields;
+    }
+
+    /**
+     * Configured additional-booking-info form fields.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function getBookingInfoFormFields(): array
+    {
+        /** @var list<array<string, mixed>> $fields */
+        $fields = $this->db()->get_additional_booking_info_form_fields();
+        return $fields;
+    }
+
+    /**
+     * Handler error messages rebuilt from HBook's own strings, mapped to
+     * stable codes (AdapterResponse consumes this).
+     *
+     * @return array<string, string>
+     */
+    public function bookingErrorMap(): array
+    {
+        $map = [];
+        $noLonger = (string) $this->utils()->get_string('accom_no_longer_available');
+        if ($noLonger !== '') {
+            $map[$noLonger] = 'sold_out';
+        }
+        // Guest-visible fixed messages from the handler (front-end-ajax-actions).
+        $map[esc_html__('Error. Could not calculate price.', 'hbook-admin')] = 'unpriceable';
+        $map[esc_html__('Error. Could not create customer.', 'hbook-admin')] = 'adapter_error';
+        $map[esc_html__('Error. Could not create reservation.', 'hbook-admin')] = 'adapter_error';
+        return $map;
     }
 
     // ------------------------------------------------------------------

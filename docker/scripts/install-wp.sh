@@ -43,4 +43,8 @@ wp option update hb_currency USD >/dev/null 2>&1 || true
 wp option update hb_price_precision decimals >/dev/null 2>&1 || true
 wp option update hb_display_price yes >/dev/null 2>&1 || true
 
+# 5. Test/staging environment: the HTTPS guard only applies to
+#    production environment types.
+wp config set WP_ENVIRONMENT_TYPE development >/dev/null 2>&1 || true
+
 echo "Environment ready."

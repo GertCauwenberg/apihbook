@@ -84,6 +84,28 @@ final class QuoteComparator
     }
 
     /**
+     * Narrow comparison of the totals HBook persists (price/deposit) against
+     * the quote snapshot — the post-create edge (brief v2 §8.4) where only
+     * the authoritative row totals are available.
+     *
+     * @param array<string, mixed> $snapshot
+     * @param array<string, mixed> $actual
+     * @return list<string>
+     */
+    public static function diffTotals(array $snapshot, array $actual): array
+    {
+        $diff = [];
+        foreach (['total', 'deposit'] as $field) {
+            $expected = (float) ($snapshot[$field] ?? 0);
+            $got = (float) ($actual[$field] ?? 0);
+            if (abs($expected - $got) > self::EPSILON) {
+                $diff[] = $field;
+            }
+        }
+        return $diff;
+    }
+
+    /**
      * @param mixed $coupon
      * @return array{value: float, applied: bool}
      */

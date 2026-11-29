@@ -42,6 +42,7 @@ final class RestController
 
     private HBookBridge $bridge;
     private ApiKeyAuth $auth;
+    private RequestGuard $guard;
     private ?AvailabilityService $availability = null;
     private ?QuoteCalculator $quotes = null;
 
@@ -49,6 +50,7 @@ final class RestController
     {
         $this->bridge = $bridge;
         $this->auth = $auth;
+        $this->guard = new RequestGuard($auth);
     }
 
     public function registerRoutes(): void
@@ -96,15 +98,9 @@ final class RestController
 
     public function requireRead(WP_REST_Request $request): bool|WP_Error
     {
-        $key = $this->auth->keyFromHeader($request->get_header('authorization'));
-        if (!$this->auth->authorize($key, ApiKeyAuth::SCOPE_READ)) {
-            return new WP_Error(
-                'hbook_ai_unauthorized',
-                'A valid read API key is required.',
-                ['status' => 401]
-            );
-        }
-        return true;
+        // Shared guard: HTTPS policy, read scope, per-key/per-IP rate limits
+        // (brief v2 §6, §10).
+        return $this->guard->authorize($request, ApiKeyAuth::SCOPE_READ);
     }
 
     // ------------------------------------------------------------------

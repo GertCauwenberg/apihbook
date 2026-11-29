@@ -24,10 +24,15 @@ final class ApiKeyAuth
     /**
      * Create a key for the given scopes; returns the plaintext key once.
      *
+     * A client label groups several keys (e.g. per-scope keys) under one
+     * identity: quotes and idempotency keys are bound to the client, not to
+     * individual keys (brief v2 §7.4 "keyed (client, key)"). Without a
+     * label the key hash itself is the client id.
+     *
      * @param list<string> $scopes
-     * @throws \InvalidArgumentException on unknown scope
+     * @throws \InvalidArgumentException on unknown scope or label
      */
-    public function createKey(array $scopes = [self::SCOPE_READ]): string
+    public function createKey(array $scopes = [self::SCOPE_READ], string $client = ''): string
     {
         $validScopes = [self::SCOPE_READ, self::SCOPE_QUOTE, self::SCOPE_BOOK];
         foreach ($scopes as $scope) {
@@ -35,15 +40,45 @@ final class ApiKeyAuth
                 throw new \InvalidArgumentException("unknown scope: {$scope}");
             }
         }
+        if ($client !== '' && !preg_match('/^[A-Za-z0-9._-]{1,64}$/', $client)) {
+            throw new \InvalidArgumentException("invalid client label: {$client}");
+        }
         $plaintext = 'hai_' . bin2hex(random_bytes(24));
         $keys = $this->loadKeys();
         $keys[] = [
             'hash' => $this->hash($plaintext),
             'scopes' => array_values(array_unique($scopes)),
+            'client' => $client,
             'created' => gmdate('c'),
         ];
         \update_option(self::OPTION_NAME, $keys, false);
         return $plaintext;
+    }
+
+    /**
+     * Validate an incoming key and resolve its client identity. The client
+     * label (or the key hash when unlabeled) is the stable client id used to
+     * bind quotes and idempotency keys (brief v2 §7.4, §8).
+     *
+     * @return array{id: string, scopes: list<string>}|null
+     */
+    public function identify(string $key): ?array
+    {
+        if ($key === '') {
+            return null;
+        }
+        $candidate = $this->hash($key);
+        foreach ($this->loadKeys() as $entry) {
+            $stored = (string) ($entry['hash'] ?? '');
+            if ($stored !== '' && hash_equals($stored, $candidate)) {
+                $client = (string) ($entry['client'] ?? '');
+                return [
+                    'id' => $client !== '' ? 'c:' . $client : $stored,
+                    'scopes' => array_values((array) ($entry['scopes'] ?? [])),
+                ];
+            }
+        }
+        return null;
     }
 
     /**

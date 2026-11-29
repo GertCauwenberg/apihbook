@@ -239,6 +239,28 @@ final class GuestDetails
     }
 
     /**
+     * Authorized guest data for presentation (GET /reservations).
+     *
+     * @return array{email: string, fields: array<string, string>}
+     */
+    public function guestData(): array
+    {
+        $fields = [];
+        foreach ($this->scalarValues as $id => $value) {
+            if ($id !== 'email' && isset($this->customerFieldIndex[$id])) {
+                $fields[$id] = $value;
+            }
+        }
+        foreach ($this->checkboxValues as $id => $values) {
+            if (isset($this->customerFieldIndex[$id])) {
+                $fields[$id] = implode(', ', $values);
+            }
+        }
+        ksort($fields);
+        return ['email' => $this->email, 'fields' => $fields];
+    }
+
+    /**
      * Canonical, key-order-independent data for idempotency fingerprints.
      *
      * @return array<string, mixed>

@@ -23,6 +23,9 @@ final class RequestValidator
     public const MALFORMED_OPTION = 'malformed_option';
     public const INVALID_OPTION_QUANTITY = 'invalid_option_quantity';
     public const INVALID_COUPON_CODE = 'invalid_coupon_code';
+    public const INVALID_QUOTE_ID = 'invalid_quote_id';
+    public const INVALID_IDEMPOTENCY_KEY = 'invalid_idempotency_key';
+    public const UNKNOWN_PARAMETER = 'unknown_parameter';
 
     private const DATE_PATTERN = '/^\d{4}-\d{2}-\d{2}$/';
     private const MAX_GUESTS = 100;
@@ -150,6 +153,56 @@ final class RequestValidator
         // Coupon codes are plain tokens; reject markup-ish content outright.
         if ($code !== strip_tags($code)) {
             return [self::INVALID_COUPON_CODE];
+        }
+        return [];
+    }
+
+    /**
+     * Quote ids are server-issued ('qt_' + 32 hex chars).
+     *
+     * @param mixed $quoteId
+     * @return list<string>
+     */
+    public function validateQuoteId($quoteId): array
+    {
+        if (!is_string($quoteId) || !preg_match('/^qt_[0-9a-f]{32}$/', $quoteId)) {
+            return [self::INVALID_QUOTE_ID];
+        }
+        return [];
+    }
+
+    /**
+     * Client-chosen idempotency keys: printable ASCII, bounded length.
+     *
+     * @param mixed $key
+     * @return list<string>
+     */
+    public function validateIdempotencyKey($key): array
+    {
+        if (!is_string($key) || $key === '' || strlen($key) > 128) {
+            return [self::INVALID_IDEMPOTENCY_KEY];
+        }
+        if (preg_match('/[^\x20-\x7E]/', $key) || $key !== strip_tags($key)) {
+            return [self::INVALID_IDEMPOTENCY_KEY];
+        }
+        return [];
+    }
+
+    /**
+     * Reject unknown top-level request parameters outright: admin-only
+     * inputs (manual discounts, arbitrary status) must fail validation
+     * rather than be silently ignored (brief v2 §6, test matrix 9.3 #7).
+     *
+     * @param array<string, mixed> $params
+     * @param list<string> $allowed
+     * @return list<string>
+     */
+    public function validateKnownParams(array $params, array $allowed): array
+    {
+        foreach (array_keys($params) as $name) {
+            if (!in_array((string) $name, $allowed, true)) {
+                return [self::UNKNOWN_PARAMETER];
+            }
         }
         return [];
     }

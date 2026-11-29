@@ -23,6 +23,24 @@ error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE & ~E_WARNING);
 require_once $wpRoot . '/wp-load.php';
 require_once $wpRoot . '/wp-content/plugins/api-for-hbook/includes/autoload.php';
 
+// The WordPress test install lives behind the compose service name; the
+// loopback adapter's target URL must resolve from this container
+add_filter('hbook_ai_admin_ajax_url', static function (): string {
+    return 'http://wordpress/wp-admin/admin-ajax.php';
+});
+// Belt to the WP_ENVIRONMENT_TYPE setting: never require HTTPS in tests.
+add_filter('hbook_ai_require_https', '__return_false');
+// Tests hammer endpoints within one minute; the rate limiter itself is
+// exercised explicitly with low limits in RequestGuardDifferentialTest.
+add_filter('hbook_ai_rate_limits', static function (array $limits): array {
+    return array_merge($limits, [
+        'read' => 1000000,
+        'quote' => 1000000,
+        'book' => 1000000,
+        'ip' => 1000000,
+    ]);
+});
+
 if (!class_exists('HbPriceCalc')) {
     require_once $wpRoot . '/wp-content/plugins/hbook/utils/price-calc.php';
 }

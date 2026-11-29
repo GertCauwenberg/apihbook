@@ -1,14 +1,16 @@
 <?php
 /**
  * Plugin Name: API for HBook
- * Description: Read-only AI-facing REST API over HBook (availability, pricing, accommodations, coupons).
- * Version: 0.1.0
+ * Description: AI-facing REST API over HBook — availability, pricing, quotes and quote-committed reservation creation.
+ * Version: 0.2.0
  * Requires PHP: 8.0
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  *
- * Phase 1 of the hbook-ai integration (brief v2 §12). Write endpoints are
- * intentionally absent; they arrive in Phase 2 behind the quote/commit flow.
+ * Phases 1-2 of the api-for-hbook integration. Read endpoints call
+ * HBook's public classes in-process; reservation creation goes through the
+ * loopback adapter to HBook's own booking workflow behind the quote/commit
+ * flow.
  *
  * @package HBookAiApi
  */
@@ -20,6 +22,23 @@ if (!defined('ABSPATH')) {
 }
 
 require_once __DIR__ . '/includes/autoload.php';
+
+// Capture listener (brief v2 §7.4): appends every HBook reservation insert
+// to the capture table, in this request and in loopback sub-requests alike.
+(new \HBookAiApi\CaptureStore())->hookReservations();
+
+// Loopback ping responder used by the adapter's reachability probe.
+\HBookAiApi\LoopbackAdapter::registerPingHandler();
+
+// TTL cleanup for quotes/idempotency/rate windows (brief v2 §7.4).
+add_action(\HBookAiApi\Schema::CRON_HOOK, static function (): void {
+    \HBookAiApi\Schema::purgeExpired();
+});
+
+// Plugin tables (idempotent; activation runs it too).
+register_activation_hook(__FILE__, static function (): void {
+    \HBookAiApi\Schema::install();
+});
 
 /**
  * Run the HBook compatibility check early so the failure reason can be
@@ -40,36 +59,86 @@ add_action('plugins_loaded', static function (): void {
         return;
     }
 
+    \HBookAiApi\Schema::install();
+
     add_action('rest_api_init', static function () use ($bridge): void {
-        $controller = new \HBookAiApi\RestController($bridge, new \HBookAiApi\ApiKeyAuth());
-        $controller->registerRoutes();
+        $auth = new \HBookAiApi\ApiKeyAuth();
+        $guard = new \HBookAiApi\RequestGuard($auth);
+        $quotes = new \HBookAiApi\QuoteStore();
+        $idempotency = new \HBookAiApi\IdempotencyStore();
+        $captures = new \HBookAiApi\CaptureStore();
+        $tokens = new \HBookAiApi\TokenStore();
+        $audit = new \HBookAiApi\AuditLog();
+
+        (new \HBookAiApi\RestController($bridge, $auth))->registerRoutes();
+
+        $service = new \HBookAiApi\ReservationService(
+            $bridge,
+            $quotes,
+            $idempotency,
+            $captures,
+            $tokens,
+            $audit,
+            new \HBookAiApi\LoopbackAdapter($bridge),
+            new \HBookAiApi\QuoteCalculator($bridge)
+        );
+        (new \HBookAiApi\BookingController($bridge, $guard, $service))->registerRoutes();
     });
 });
 
-// CLI helper for issuing read keys: `wp hbook-ai-key create`.
+// CLI helper for issuing API keys: `wp hbook-ai-key create --scope=book`.
 if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command('hbook-ai-key', new class {
         /**
-         * Create a read-scope API key.
+         * Create an API key.
          *
          * ## OPTIONS
          *
-         * [--scope=<scope>]
-         * : Key scope (read|quote|book). Default read.
+         * [--scope=<scope>...]
+         * : Key scope (read, quote, book); comma-separate or repeat for several. Default: read.
+         *
+         * [--client=<client>]
+         * : Client label grouping keys under one identity; quotes and idempotency keys bind to it. Default: the key itself.
          *
          * ## EXAMPLES
          *
          *     wp hbook-ai-key create
+         *     wp hbook-ai-key create --scope=quote,book --client=agent-1
+         *     wp hbook-ai-key create --scope=quote --scope=book --client=agent-1
          *
          * @param array<int, string> $args
-         * @param array<string, string> $assoc
+         * @param array<string, mixed> $assoc
          */
         public function create(array $args, array $assoc): void
         {
             $auth = new \HBookAiApi\ApiKeyAuth();
-            $scope = $assoc['scope'] ?? \HBookAiApi\ApiKeyAuth::SCOPE_READ;
+            $scopes = [];
+            $collect = static function ($value) use (&$scopes): void {
+                foreach (explode(',', (string) $value) as $scope) {
+                    $scope = trim($scope);
+                    if ($scope !== '') {
+                        $scopes[] = $scope;
+                    }
+                }
+            };
+            foreach ((array) ($assoc['scope'] ?? []) as $value) {
+                $collect($value);
+            }
+            // Older WP-CLI runtimes collapse repeated flags to the last
+            // value before the command sees them; recover every --scope
+            // occurrence from argv so `--scope=quote --scope=book` works
+            // everywhere.
+            foreach ((array) ($_SERVER['argv'] ?? []) as $arg) {
+                if (is_string($arg) && str_starts_with($arg, '--scope=')) {
+                    $collect(substr($arg, strlen('--scope=')));
+                }
+            }
+            $scopes = array_values(array_unique($scopes));
+            if ($scopes === []) {
+                $scopes[] = \HBookAiApi\ApiKeyAuth::SCOPE_READ;
+            }
             try {
-                \WP_CLI::line($auth->createKey([$scope]));
+                \WP_CLI::line($auth->createKey($scopes, (string) ($assoc['client'] ?? '')));
             } catch (\InvalidArgumentException $error) {
                 \WP_CLI::error($error->getMessage());
             }

@@ -52,7 +52,7 @@ final class FixtureBuilder
             'fees', 'fees_accom',
             'coupons', 'coupons_accom', 'coupons_rules', 'coupons_seasons',
             'discounts', 'discounts_accom', 'discounts_rules', 'discounts_seasons',
-            'resa', 'parents_resa', 'accom_blocked',
+            'resa', 'parents_resa', 'accom_blocked', 'accom_num_name',
         ] as $suffix) {
             $this->db->query("DELETE FROM {$this->db->prefix}hb_{$suffix}");
         }
@@ -137,8 +137,21 @@ final class FixtureBuilder
             'accom_min_occupancy' => 1,
             'accom_quantity' => 1,
         ];
-        foreach (array_merge($defaults, $spec['meta'] ?? []) as $key => $value) {
+        $meta = array_merge($defaults, $spec['meta'] ?? []);
+        foreach ($meta as $key => $value) {
             update_post_meta($postId, (string) $key, $value);
+        }
+
+        // Unit-name rows: HBook's admin writes one per unit on save, and
+        // get_first_available_accom_num() iterates them for unit assignment
+        // (database-actions.php:840) — without rows nothing is bookable.
+        $quantity = (int) ($meta['accom_quantity'] ?: 1);
+        for ($unit = 1; $unit <= $quantity; $unit++) {
+            $this->db->insert($this->db->prefix . 'hb_accom_num_name', [
+                'accom_id' => $postId,
+                'accom_num' => $unit,
+                'num_name' => 'Unit ' . $unit,
+            ]);
         }
         return (int) $postId;
     }

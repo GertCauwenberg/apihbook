@@ -39,6 +39,25 @@ final class AdapterResponseTest extends TestCase
         $this->assertSame('AB12CD34', $result['reference']);
     }
 
+    public function testWireShapeFromHbEscIsParsed(): void
+    {
+        // The handler JSON-encodes through hb_esc()/esc_html: booleans are
+        // stringified to "1"/"" (docs/phase-0/03 §3.3).
+        $result = AdapterResponse::translate(
+            '{"success":"1","resa_id":"42","resa_is_parent":"0","alphanum_id":"AB12CD34"}',
+            self::map()
+        );
+        $this->assertSame('created', $result['outcome']);
+        $this->assertSame(42, $result['resa_id']);
+
+        $failure = AdapterResponse::translate(
+            '{"success":"","error_msg":"Accommodation no longer available."}',
+            self::map()
+        );
+        $this->assertSame('rejected', $failure['outcome']);
+        $this->assertSame('sold_out', $failure['code']);
+    }
+
     public function testEmptyBodyIsInvalid(): void
     {
         foreach ([null, '', '   '] as $body) {
