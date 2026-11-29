@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Install WordPress and activate both plugins.
 #
+# This configures a DISPOSABLE TEST RIG (development environment type, test
+# mu-plugin, admin/admin credentials) — it refuses to run outside docker or
+# an explicitly flagged rig.
+#
 # Prerequisite (host): extract the supplied archive once —
 #   mkdir -p docker/.hbook-src && unzip -qo hbook.zip -d docker/.hbook-src
 # (the extracted tree is gitignored and mounted read-only into containers).
@@ -8,6 +12,15 @@
 # Run once per environment:
 #   docker compose -f docker/docker-compose.yml run --rm cli /scripts/install-wp.sh
 set -euo pipefail
+
+# Refuse to run against anything but the disposable rig.
+if [ ! -f /.dockerenv ] && [ "${HBOOK_AI_TEST_RIG:-}" != "1" ]; then
+    echo "ERROR: install-wp.sh configures a disposable TEST rig" >&2
+    echo "       (dev environment type, test mu-plugin, admin/admin)." >&2
+    echo "       Refusing to run outside docker. To override:" >&2
+    echo "       HBOOK_AI_TEST_RIG=1 $0" >&2
+    exit 1
+fi
 
 WP_ROOT="${HBOOK_AI_WP_ROOT:-/var/www/html}"
 HBOOK_SRC="${WP_ROOT}/wp-content/plugins/hbook"
@@ -46,5 +59,35 @@ wp option update hb_display_price yes >/dev/null 2>&1 || true
 # 5. Test/staging environment: the HTTPS guard only applies to
 #    production environment types.
 wp config set WP_ENVIRONMENT_TYPE development >/dev/null 2>&1 || true
+
+# 6. Test-rig glue (mu-plugin): container-local loopback URL and rate-limit
+#    headroom for e2e traffic. Staging/test only — never deploy this file.
+mkdir -p wp-content/mu-plugins
+cat > wp-content/mu-plugins/hbook-ai-test-env.php <<'MUPLUGIN'
+<?php
+/**
+ * Test-rig environment glue for the hbook-ai integration (staging only).
+ *
+ * - Loopback: admin_url() carries the host-side port mapping (8080), which is
+ *   unreachable from inside this container where Apache listens on :80.
+ * - Rate limits: e2e clients exercise more requests per minute than the
+ *   production defaults allow; the limiter itself is tested with explicit
+ *   low limits in RequestGuardDifferentialTest.
+ */
+if (!in_array(wp_get_environment_type(), ['development', 'local'], true)) {
+    return; // never weaken a real environment
+}
+add_filter('hbook_ai_admin_ajax_url', static function (): string {
+    return 'http://localhost/wp-admin/admin-ajax.php';
+});
+add_filter('hbook_ai_rate_limits', static function (array $limits): array {
+    return array_merge($limits, [
+        'read' => 100000,
+        'quote' => 10000,
+        'book' => 10000,
+        'ip' => 1000000,
+    ]);
+});
+MUPLUGIN
 
 echo "Environment ready."

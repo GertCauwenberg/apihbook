@@ -176,6 +176,22 @@ final class RestApiDifferentialTest extends TestCase
         $this->assertSame(422, $error['status']);
     }
 
+    public function testPriceUnknownAccommodationReturns404(): void
+    {
+        // Unknown reference/id must be a 404, never a 500 from the pricing
+        // primitives (brief v2 §6 error model).
+        $error = $this->errorFrom($this->call('POST', '/price', [
+            'accommodation_id' => 999999,
+            'check_in' => '2027-04-05',
+            'check_out' => '2027-04-08',
+            'adults' => 2,
+            'children' => 0,
+        ], self::$apiKey));
+        $this->assertNotNull($error);
+        $this->assertSame('not_found', $error['code']);
+        $this->assertSame(404, $error['status']);
+    }
+
     public function testValidPriceRequestSucceeds(): void
     {
         $response = $this->call('POST', '/price', [

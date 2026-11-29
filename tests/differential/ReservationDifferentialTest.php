@@ -237,6 +237,16 @@ final class ReservationDifferentialTest extends TestCase
         $this->assertContains('unknown_parameter', (array) $error['data']['details']);
     }
 
+    public function testQuoteUnknownAccommodationIs404(): void
+    {
+        $stay = self::stay();
+        $stay['accommodation_id'] = 999999;
+        $error = $this->errorFrom($this->call('POST', '/quotes', $stay, self::$quoteKey));
+        $this->assertNotNull($error);
+        $this->assertSame('not_found', $error['code']);
+        $this->assertSame(404, $error['status']);
+    }
+
     public function testQuoteIsBoundToItsClient(): void
     {
         $quote = $this->quote(self::stay());

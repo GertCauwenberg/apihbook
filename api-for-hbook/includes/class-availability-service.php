@@ -79,8 +79,9 @@ final class AvailabilityService
             }
             $row = $this->resultRow($accomId, true);
             $row['price'] = [
-                'total' => (float) $price['prices']['accom_total'],
+                'accommodation_subtotal' => (float) $price['prices']['accom_total'],
                 'currency' => $this->bridge->getCurrency(),
+                'complete_quote_required' => true,
             ];
             $results[] = $row;
         }

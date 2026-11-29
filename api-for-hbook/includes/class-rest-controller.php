@@ -365,6 +365,12 @@ final class RestController
             $checkIn = (string) $request->get_param('check_in');
             $checkOut = (string) $request->get_param('check_out');
 
+            // Unknown reference/id -> 404 (brief v2 §6): never let a stale id
+            // reach the pricing primitives.
+            if ($this->bridge->getAccommodation($accomId) === null) {
+                return $this->error(self::NOT_FOUND, 'Unknown accommodation.', 404);
+            }
+
             // Bookability gate (docs/phase-0/04 §4.2): rule-violating stays
             // are rejected even when HBook would return a number.
             $evaluator = new BookabilityRules(

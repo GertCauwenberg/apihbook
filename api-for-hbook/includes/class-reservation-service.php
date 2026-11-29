@@ -87,6 +87,12 @@ final class ReservationService
         $checkIn = (string) $request['check_in'];
         $checkOut = (string) $request['check_out'];
 
+        // Unknown reference/id -> 404 (brief v2 §6): never let a stale id
+        // reach the pricing primitives.
+        if ($this->bridge->getAccommodation($accomId) === null) {
+            throw new BookingException('not_found', 'Unknown accommodation.', 404);
+        }
+
         // Bookability gate (same as /price): rule-violating stays are not
         // quotable even when HBook would price them (docs/phase-0/04 §4.2).
         $evaluator = new BookabilityRules(
