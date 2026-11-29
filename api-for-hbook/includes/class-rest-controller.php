@@ -1,0 +1,349 @@
+<?php
+/**
+ * REST controller: hbook-ai/v1 read-only endpoints (Phase 1).
+ *
+ * Routes (brief v2 §6):
+ *   GET  /accommodations
+ *   GET  /accommodations/{id}
+ *   POST /availability
+ *   POST /price
+ *   POST /coupons/validate
+ *
+ * Stable error model: every error body is
+ *   {"error": {"code": "<stable_id>", "message": "...", "details": [...]}}
+ * Validation failures carry the RequestValidator codes; business-rule
+ * failures carry the codes below. Never leaks customer/reservation data.
+ *
+ * @package HBookAiApi
+ */
+
+declare(strict_types=1);
+
+namespace HBookAiApi;
+
+use InvalidArgumentException;
+use RuntimeException;
+use WP_Error;
+use WP_REST_Request;
+use WP_REST_Response;
+
+final class RestController
+{
+    public const NAMESPACE_V1 = 'hbook-ai/v1';
+
+    // Business-rule error codes (validation codes live in RequestValidator).
+    public const NOT_FOUND = 'not_found';
+    public const UNPRICEABLE = 'unpriceable';
+    public const INVALID_COUPON = 'invalid_coupon';
+    public const HBOOK_UNAVAILABLE = 'hbook_unavailable';
+    public const INTERNAL_ERROR = 'internal_error';
+
+    private HBookBridge $bridge;
+    private ApiKeyAuth $auth;
+    private ?AvailabilityService $availability = null;
+    private ?QuoteCalculator $quotes = null;
+
+    public function __construct(HBookBridge $bridge, ApiKeyAuth $auth)
+    {
+        $this->bridge = $bridge;
+        $this->auth = $auth;
+    }
+
+    public function registerRoutes(): void
+    {
+        \register_rest_route(self::NAMESPACE_V1, '/accommodations', [
+            [
+                'methods' => 'GET',
+                'callback' => [$this, 'listAccommodations'],
+                'permission_callback' => [$this, 'requireRead'],
+            ],
+        ]);
+        \register_rest_route(self::NAMESPACE_V1, '/accommodations/(?P<id>\d+)', [
+            [
+                'methods' => 'GET',
+                'callback' => [$this, 'getAccommodation'],
+                'permission_callback' => [$this, 'requireRead'],
+            ],
+        ]);
+        \register_rest_route(self::NAMESPACE_V1, '/availability', [
+            [
+                'methods' => 'POST',
+                'callback' => [$this, 'checkAvailability'],
+                'permission_callback' => [$this, 'requireRead'],
+            ],
+        ]);
+        \register_rest_route(self::NAMESPACE_V1, '/price', [
+            [
+                'methods' => 'POST',
+                'callback' => [$this, 'calculatePrice'],
+                'permission_callback' => [$this, 'requireRead'],
+            ],
+        ]);
+        \register_rest_route(self::NAMESPACE_V1, '/coupons/validate', [
+            [
+                'methods' => 'POST',
+                'callback' => [$this, 'validateCoupon'],
+                'permission_callback' => [$this, 'requireRead'],
+            ],
+        ]);
+    }
+
+    // ------------------------------------------------------------------
+    // Permission callback
+    // ------------------------------------------------------------------
+
+    public function requireRead(WP_REST_Request $request): bool|WP_Error
+    {
+        $key = $this->auth->keyFromHeader($request->get_header('authorization'));
+        if (!$this->auth->authorize($key, ApiKeyAuth::SCOPE_READ)) {
+            return new WP_Error(
+                'hbook_ai_unauthorized',
+                'A valid read API key is required.',
+                ['status' => 401]
+            );
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // Handlers
+    // ------------------------------------------------------------------
+
+    /**
+     * @return WP_REST_Response|WP_Error
+     */
+    public function listAccommodations(WP_REST_Request $request)
+    {
+        return $this->guarded(function () use ($request) {
+            $ids = $this->bridge->getAllAccommodationIds();
+            $page = max(1, (int) $request->get_param('page'));
+            $perPage = min(100, max(1, (int) ($request->get_param('per_page') ?: 20)));
+            $slice = array_slice($ids, ($page - 1) * $perPage, $perPage);
+            $items = [];
+            foreach ($slice as $id) {
+                $item = $this->bridge->getAccommodation($id);
+                if ($item !== null) {
+                    $items[] = $item;
+                }
+            }
+            return new WP_REST_Response([
+                'items' => $items,
+                'total' => count($ids),
+                'page' => $page,
+                'per_page' => $perPage,
+            ], 200);
+        });
+    }
+
+    /**
+     * @return WP_REST_Response|WP_Error
+     */
+    public function getAccommodation(WP_REST_Request $request)
+    {
+        return $this->guarded(function () use ($request) {
+            $id = (int) $request['id'];
+            $item = $this->bridge->getAccommodation($id);
+            if ($item === null) {
+                return $this->error(self::NOT_FOUND, 'Unknown accommodation.', 404);
+            }
+            return new WP_REST_Response($item, 200);
+        });
+    }
+
+    /**
+     * @return WP_REST_Response|WP_Error
+     */
+    public function checkAvailability(WP_REST_Request $request)
+    {
+        return $this->guarded(function () use ($request) {
+            $validator = $this->validator();
+            $errors = $validator->validateStay(
+                [
+                    'check_in' => $request->get_param('check_in'),
+                    'check_out' => $request->get_param('check_out'),
+                ],
+                $request->get_param('adults'),
+                $request->get_param('children')
+            );
+            if ($errors) {
+                return $this->validationError($errors);
+            }
+            $result = $this->availability()->search([
+                'check_in' => (string) $request->get_param('check_in'),
+                'check_out' => (string) $request->get_param('check_out'),
+                'adults' => (int) $request->get_param('adults'),
+                'children' => (int) $request->get_param('children'),
+            ]);
+            return new WP_REST_Response($result, 200);
+        });
+    }
+
+    /**
+     * @return WP_REST_Response|WP_Error
+     */
+    public function calculatePrice(WP_REST_Request $request)
+    {
+        return $this->guarded(function () use ($request) {
+            $validator = $this->validator();
+            $errors = $validator->validateStay(
+                [
+                    'check_in' => $request->get_param('check_in'),
+                    'check_out' => $request->get_param('check_out'),
+                ],
+                $request->get_param('adults'),
+                $request->get_param('children')
+            );
+            $errors = array_merge(
+                $errors,
+                $validator->validateAccommodationId($request->get_param('accommodation_id'))
+            );
+            $options = $request->get_param('options') ?? [];
+            if (!is_array($options)) {
+                $errors[] = RequestValidator::MALFORMED_OPTION;
+            } else {
+                $errors = array_merge($errors, $validator->validateOptions($options));
+            }
+            $couponCode = (string) ($request->get_param('coupon_code') ?? '');
+            $errors = array_merge($errors, $validator->validateCouponCode($couponCode));
+            if ($errors) {
+                return $this->validationError($errors);
+            }
+
+            try {
+                $quote = $this->quotes()->quote([
+                    'accommodation_id' => (int) $request->get_param('accommodation_id'),
+                    'check_in' => (string) $request->get_param('check_in'),
+                    'check_out' => (string) $request->get_param('check_out'),
+                    'adults' => (int) $request->get_param('adults'),
+                    'children' => (int) $request->get_param('children'),
+                    'options' => array_values((array) $options),
+                    'coupon_code' => $couponCode,
+                ]);
+            } catch (InvalidArgumentException $error) {
+                return $this->error(
+                    RequestValidator::MALFORMED_OPTION,
+                    $error->getMessage(),
+                    422
+                );
+            } catch (RuntimeException $error) {
+                return $this->error(self::UNPRICEABLE, $error->getMessage(), 422);
+            }
+
+            if (isset($quote['coupon']) && is_array($quote['coupon']) && empty($quote['coupon']['applied'])) {
+                return $this->error(self::INVALID_COUPON, 'Coupon is not valid for this stay.', 422);
+            }
+            return new WP_REST_Response($quote, 200);
+        });
+    }
+
+    /**
+     * @return WP_REST_Response|WP_Error
+     */
+    public function validateCoupon(WP_REST_Request $request)
+    {
+        return $this->guarded(function () use ($request) {
+            $validator = $this->validator();
+            $couponCode = (string) ($request->get_param('coupon_code') ?? '');
+            $errors = $validator->validateCouponCode($couponCode);
+            $errors = array_merge(
+                $errors,
+                $validator->validateAccommodationId($request->get_param('accommodation_id'))
+            );
+            $stayErrors = $validator->validateStay(
+                [
+                    'check_in' => $request->get_param('check_in'),
+                    'check_out' => $request->get_param('check_out'),
+                ],
+                1,
+                0
+            );
+            $errors = array_merge($errors, $stayErrors);
+            if ($errors) {
+                return $this->validationError($errors);
+            }
+            $coupon = $this->bridge->resolveCoupon(
+                $couponCode,
+                (int) $request->get_param('accommodation_id'),
+                (string) $request->get_param('check_in'),
+                (string) $request->get_param('check_out')
+            );
+            if ($coupon === null) {
+                return $this->error(self::INVALID_COUPON, 'Coupon is not valid for this stay.', 422);
+            }
+            return new WP_REST_Response([
+                'valid' => true,
+                'coupon' => [
+                    'code' => (string) ($coupon['code'] ?? $couponCode),
+                    'amount' => (float) ($coupon['amount'] ?? 0),
+                    'amount_type' => (string) ($coupon['amount_type'] ?? ''),
+                ],
+            ], 200);
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Internals
+    // ------------------------------------------------------------------
+
+    private function validator(): RequestValidator
+    {
+        return new RequestValidator(\gmdate('Y-m-d'));
+    }
+
+    private function availability(): AvailabilityService
+    {
+        if ($this->availability === null) {
+            $this->availability = new AvailabilityService($this->bridge);
+        }
+        return $this->availability;
+    }
+
+    private function quotes(): QuoteCalculator
+    {
+        if ($this->quotes === null) {
+            $this->quotes = new QuoteCalculator($this->bridge);
+        }
+        return $this->quotes;
+    }
+
+    /**
+     * @param callable(): (WP_REST_Response|WP_Error) $handler
+     * @return WP_REST_Response|WP_Error
+     */
+    private function guarded(callable $handler)
+    {
+        try {
+            return $handler();
+        } catch (RuntimeException $error) {
+            return $this->error(self::INTERNAL_ERROR, 'Internal error.', 500);
+        } catch (\Throwable $error) {
+            return $this->error(self::INTERNAL_ERROR, 'Internal error.', 500);
+        }
+    }
+
+    /**
+     * @param list<string> $codes
+     * @return WP_Error
+     */
+    private function validationError(array $codes)
+    {
+        return $this->error(
+            'validation_failed',
+            'Request validation failed.',
+            400,
+            $codes
+        );
+    }
+
+    /**
+     * @param list<string> $details
+     * @return WP_Error
+     */
+    private function error(string $code, string $message, int $status, array $details = [])
+    {
+        return new WP_Error($code, $message, [
+            'status' => $status,
+            'details' => $details,
+        ]);
+    }
+}

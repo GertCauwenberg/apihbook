@@ -1,0 +1,313 @@
+<?php
+/**
+ * WordPress-side bridge to HBook 2.2.1.
+ *
+ * Implements HBookGateway against real HBook classes and adds the access
+ * strategy from docs/phase-0/01: construct our own HbDataBaseActions /
+ * HbUtils instances (never touch the private HBook::$hbdb), require the
+ * lazily-loaded HBook files ourselves, and fail safely on version mismatch.
+ *
+ * @package HBookAiApi
+ */
+
+declare(strict_types=1);
+
+namespace HBookAiApi;
+
+use RuntimeException;
+
+final class HBookBridge implements HBookGateway
+{
+    public const TESTED_VERSION = '2.2.1';
+
+    private ?object $hbdb = null;
+    private ?object $utils = null;
+    private ?object $priceCalc = null;
+
+    /**
+     * Verify HBook is present at the tested version and all required entry
+     * points exist. Throws RuntimeException otherwise (callers disable the
+     * API on mismatch; brief v2 §14).
+     */
+    public function assertCompatible(): void
+    {
+        if (!class_exists('HbDataBaseActions') || !class_exists('HbUtils')) {
+            throw new RuntimeException('HBook is not loaded');
+        }
+        if (!class_exists('HbPriceCalc')) {
+            // Lazily-loaded HBook file (docs/phase-0/01): load it ourselves.
+            $this->requireHBookFile('utils/price-calc.php');
+        }
+        if (!class_exists('HbResaCoupon')) {
+            $this->requireHBookFile('utils/resa-coupon.php');
+        }
+        $required = [
+            ['HbDataBaseActions', 'get_available_accom_per_people_dates'],
+            ['HbDataBaseActions', 'get_accom_per_occupancy_type_sensitive'],
+            ['HbDataBaseActions', 'get_accom_booking_rules'],
+            ['HbDataBaseActions', 'get_rate_booking_rules'],
+            ['HbDataBaseActions', 'get_options_with_choices'],
+            ['HbDataBaseActions', 'get_extras_fees_percentages'],
+            ['HbDataBaseActions', 'get_fees'],
+            ['HbUtils', 'calculate_options_price'],
+            ['HbUtils', 'calculate_fees_extras_values'],
+            ['HbUtils', 'get_global_discount'],
+            ['HbUtils', 'deposit'],
+            ['HbUtils', 'round_price'],
+            ['HbPriceCalc', 'get_price'],
+        ];
+        foreach ($required as [$class, $method]) {
+            if (!method_exists($class, $method)) {
+                throw new RuntimeException("HBook API drift: {$class}::{$method} missing");
+            }
+        }
+    }
+
+    /**
+     * @return object HbDataBaseActions
+     */
+    public function db()
+    {
+        if ($this->hbdb === null) {
+            $this->hbdb = new \HbDataBaseActions();
+        }
+        return $this->hbdb;
+    }
+
+    /**
+     * @return object HbUtils
+     */
+    public function utils()
+    {
+        if ($this->utils === null) {
+            $this->utils = new \HbUtils($this->db(), self::TESTED_VERSION);
+        }
+        return $this->utils;
+    }
+
+    /**
+     * @return object HbPriceCalc
+     */
+    public function priceCalc()
+    {
+        if ($this->priceCalc === null) {
+            $this->priceCalc = new \HbPriceCalc($this->db(), $this->utils(), $this->utils()->get_strings());
+        }
+        return $this->priceCalc;
+    }
+
+    // ------------------------------------------------------------------
+    // HBookGateway
+    // ------------------------------------------------------------------
+
+    public function getAccomPrice(int $accomId, string $checkIn, string $checkOut, int $adults, int $children): array
+    {
+        /** @var array{success: bool, prices?: array<string, mixed>, error?: string} $result */
+        $result = $this->priceCalc()->get_price($accomId, $checkIn, $checkOut, $adults, $children);
+        return $result;
+    }
+
+    public function getOptionsWithChoices(int $accomId): array
+    {
+        /** @var list<array<string, mixed>> $options */
+        $options = $this->db()->get_options_with_choices($accomId);
+        return $options;
+    }
+
+    public function calculateOptionsPrice(
+        int $adults,
+        int $children,
+        int $nbNights,
+        int $nbAccom,
+        array $options
+    ): array {
+        /** @var array<string, float> $map */
+        $map = $this->utils()->calculate_options_price($adults, $children, $nbNights, $nbAccom, $options, false);
+        return $map;
+    }
+
+    public function getExtrasFeesPercentages(): array
+    {
+        /** @var list<float> $percentages */
+        $percentages = $this->db()->get_extras_fees_percentages();
+        return $percentages;
+    }
+
+    public function getFees(int $accomId): array
+    {
+        /** @var list<array<string, mixed>> $fees */
+        $fees = $this->db()->get_fees($accomId);
+        return $fees;
+    }
+
+    public function calculateFeesExtrasValues(array $resaInfo, array $prices, array $fee): array
+    {
+        /** @var array<string, mixed> $values */
+        $values = $this->utils()->calculate_fees_extras_values($resaInfo, $prices, $fee);
+        return $values;
+    }
+
+    public function getGlobalDiscount(int $accomId, string $checkIn, string $checkOut, float $price): array
+    {
+        /** @var array<string, mixed> $discount */
+        $discount = $this->utils()->get_global_discount($accomId, $checkIn, $checkOut, $price);
+        return ['amount' => (float) ($discount['discount_amount'] ?? 0), 'breakdown' => $discount['discount_breakdown'] ?? []];
+    }
+
+    public function resolveCoupon(string $code, int $accomId, string $checkIn, string $checkOut): ?array
+    {
+        $couponIds = $this->db()->get_coupon_ids_by_code($code);
+        if (!$couponIds) {
+            return null;
+        }
+        foreach ($couponIds as $couponId) {
+            $couponInfo = $this->db()->get_coupon_info((int) $couponId);
+            if (!$couponInfo) {
+                continue;
+            }
+            $coupon = new \HbResaCoupon($this->db(), $this->utils(), $couponInfo);
+            if ($coupon->is_valid([$accomId], $checkIn, $checkOut) && $coupon->is_still_valid()) {
+                return $couponInfo;
+            }
+        }
+        return null;
+    }
+
+    public function deposit(string $checkIn, string $checkOut, float $total): float
+    {
+        return (float) $this->utils()->deposit($checkIn, $checkOut, $total);
+    }
+
+    public function roundPrice(float $price): float
+    {
+        return (float) $this->utils()->round_price($price);
+    }
+
+    public function usesIntegerRounding(): bool
+    {
+        return \in_array((string) \get_option('hb_currency'), ['HUF', 'JPY', 'TWD'], true)
+            || (string) \get_option('hb_price_precision') === 'no_decimals';
+    }
+
+    public function chargePerDay(): bool
+    {
+        return (string) \get_option('hb_charge_per_day') === 'yes';
+    }
+
+    public function getSecurityBond(): array
+    {
+        $onlinePayment = (string) \get_option('hb_security_bond_online_payment') === 'yes';
+        return [
+            'amount' => (float) \get_option('hb_security_bond_amount'),
+            'in_deposit' => $onlinePayment && (string) \get_option('hb_deposit_bond') === 'yes',
+            'online_payment' => $onlinePayment,
+        ];
+    }
+
+    public function getCurrency(): string
+    {
+        return (string) \get_option('hb_currency');
+    }
+
+    // ------------------------------------------------------------------
+    // Read-path accessors used by the availability service
+    // ------------------------------------------------------------------
+
+    /**
+     * Accommodation candidates for a stay (occupancy + inventory), before
+     * bookability rules: HbDataBaseActions::get_available_accom_per_people_dates().
+     *
+     * @return list<int>
+     */
+    public function getAvailableAccomPerPeopleDates(int $adults, int $children, string $checkIn, string $checkOut): array
+    {
+        /** @var list<int> $ids */
+        $ids = $this->db()->get_available_accom_per_people_dates($adults, $children, $checkIn, $checkOut);
+        return array_map('intval', $ids);
+    }
+
+    /**
+     * Booking-rule rows for one accommodation (get_accom_booking_rules).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function getBookingRules(int $accomId): array
+    {
+        /** @var list<array<string, mixed>> $rules */
+        $rules = $this->db()->get_accom_booking_rules($accomId);
+        return $rules;
+    }
+
+    /**
+     * Accommodation date-bound post meta for the bookability evaluator.
+     *
+     * @return array<string, string>
+     */
+    public function getBookabilityMeta(int $accomId): array
+    {
+        return [
+            'min_date_fixed' => (string) \get_post_meta($accomId, 'min_date_fixed', true),
+            'max_date_fixed' => (string) \get_post_meta($accomId, 'max_date_fixed', true),
+            'min_date_days' => (string) \get_post_meta($accomId, 'min_date_days', true),
+            'max_date_months' => (string) \get_post_meta($accomId, 'max_date_months', true),
+        ];
+    }
+
+    /**
+     * Season id for one date (HbDataBaseActions::get_season).
+     *
+     * @return int|string|false
+     */
+    public function getSeason(string $date)
+    {
+        return $this->db()->get_season($date);
+    }
+
+    /**
+     * Public metadata for one accommodation (GET /accommodations/{id}).
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getAccommodation(int $accomId): ?array
+    {
+        $post = \get_post($accomId);
+        if (!$post || $post->post_type !== 'hb_accommodation' || $post->post_status !== 'publish') {
+            return null;
+        }
+        return [
+            'id' => (int) $post->ID,
+            'title' => \get_the_title($post),
+            'content' => \apply_filters('the_content', $post->post_content),
+            'occupancy' => (int) \get_post_meta($accomId, 'accom_occupancy', true),
+            'max_occupancy' => (int) \get_post_meta($accomId, 'accom_max_occupancy', true),
+            'max_adults' => (int) \get_post_meta($accomId, 'accom_max_adults', true),
+            'max_children' => (int) \get_post_meta($accomId, 'accom_max_children', true),
+            'quantity' => (int) \get_post_meta($accomId, 'accom_quantity', true) ?: 1,
+        ];
+    }
+
+    /**
+     * Published accommodation ids (language-aware via HBook's own query).
+     *
+     * @return list<int>
+     */
+    public function getAllAccommodationIds(): array
+    {
+        /** @var list<int> $ids */
+        $ids = $this->db()->get_all_accom_ids();
+        return array_map('intval', $ids);
+    }
+
+    private function requireHBookFile(string $relative): void
+    {
+        $pluginFile = \WP_PLUGIN_DIR . '/hbook/hbook.php';
+        if (!is_file($pluginFile)) {
+            throw new RuntimeException('HBook plugin files not found');
+        }
+        $file = \WP_PLUGIN_DIR . '/hbook/' . $relative;
+        if (!is_file($file)) {
+            throw new RuntimeException("HBook file missing: {$relative}");
+        }
+        require_once $file;
+    }
+}
