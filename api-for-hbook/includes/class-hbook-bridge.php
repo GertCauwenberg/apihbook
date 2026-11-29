@@ -167,6 +167,9 @@ final class HBookBridge implements HBookGateway
             }
             $coupon = new \HbResaCoupon($this->db(), $this->utils(), $couponInfo);
             if ($coupon->is_valid([$accomId], $checkIn, $checkOut) && $coupon->is_still_valid()) {
+                // get_coupon_info() omits the id column; add it so callers can
+                // reference the coupon (e.g. pre-validated-id flows).
+                $couponInfo['id'] = (int) $couponId;
                 return $couponInfo;
             }
         }

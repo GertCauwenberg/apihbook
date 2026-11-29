@@ -1,0 +1,77 @@
+services:
+  db:
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wp
+      MARIADB_PASSWORD: wp
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    tmpfs:
+      - /var/lib/mysql
+
+  wordpress:
+    image: wordpress:php8.3-apache
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wp
+      WORDPRESS_DB_PASSWORD: wp
+      WORDPRESS_DB_NAME: wordpress
+    volumes:
+      - wp-data:/var/www/html
+      - ../api-for-hbook:/var/www/html/wp-content/plugins/api-for-hbook
+      # Read-only third-party source (extracted from hbook.zip on the host;
+      # never modified). See docker/README.md.
+      - ./.hbook-src/hbook:/var/www/html/wp-content/plugins/hbook:ro
+
+  cli:
+    image: wordpress:cli-php8.3
+    depends_on:
+      db:
+        condition: service_healthy
+    user: "33:33"
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wp
+      WORDPRESS_DB_PASSWORD: wp
+      WORDPRESS_DB_NAME: wordpress
+    volumes:
+      - wp-data:/var/www/html
+      - ../api-for-hbook:/var/www/html/wp-content/plugins/api-for-hbook
+      - ./.hbook-src/hbook:/var/www/html/wp-content/plugins/hbook:ro
+      - ../tests:/tests
+      - ./scripts:/scripts
+    entrypoint: ["wp", "--allow-root"]
+    command: ["--info"]
+
+  phpunit:
+    image: wordpress:cli-php8.3
+    depends_on:
+      db:
+        condition: service_healthy
+    user: "33:33"
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wp
+      WORDPRESS_DB_PASSWORD: wp
+      WORDPRESS_DB_NAME: wordpress
+    volumes:
+      - wp-data:/var/www/html
+      - ../api-for-hbook:/var/www/html/wp-content/plugins/api-for-hbook
+      - ./.hbook-src/hbook:/var/www/html/wp-content/plugins/hbook:ro
+      - ../tests:/tests
+      - ../tools:/tools
+      - ./scripts:/scripts
+    entrypoint: ["/bin/bash", "/scripts/run-tests.sh"]
+
+volumes:
+  wp-data:

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="differential/bootstrap-wp.php" colors="true"
+         cacheDirectory="/tmp/.phpunit-cache">
+    <testsuites>
+        <testsuite name="differential">
+            <directory>differential</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

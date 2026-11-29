@@ -10,4 +10,19 @@
 
 declare(strict_types=1);
 
-require_once dirname(__DIR__) . '/api-for-hbook/includes/autoload.php';
+// Resolve the plugin includes directory both on the host (repo layout) and
+// inside the Docker test container (WordPress plugin mount).
+$candidates = [
+    getenv('HBOOK_AI_PLUGIN_DIR') ?: '',
+    dirname(__DIR__) . '/api-for-hbook/includes',
+    '/var/www/html/wp-content/plugins/api-for-hbook/includes',
+];
+foreach ($candidates as $candidate) {
+    if ($candidate !== '' && is_file($candidate . '/autoload.php')) {
+        require_once $candidate . '/autoload.php';
+        return;
+    }
+}
+
+fwrite(STDERR, "api-for-hbook includes not found; set HBOOK_AI_PLUGIN_DIR\n");
+exit(1);
