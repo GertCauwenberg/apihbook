@@ -79,10 +79,22 @@ final class StoreDifferentialTest extends TestCase
     {
         $store = new QuoteStore(self::db());
         $id = $store->create('client-a', ['x' => 1], ['total' => 1.0], 1200);
-        $this->assertTrue($store->consume($id));
+        $this->assertTrue($store->consume($id, 'attempt-1'));
         $this->assertSame('consumed', $store->get($id)['state']);
-        // Second consume is a no-op.
-        $this->assertFalse($store->consume($id));
+        // Second consume is a no-op, whoever tries.
+        $this->assertFalse($store->consume($id, 'attempt-2'));
+    }
+
+    public function testOnlyTheOwningAttemptCanReopenAQuote(): void
+    {
+        $store = new QuoteStore(self::db());
+        $id = $store->create('client-a', ['x' => 1], ['total' => 1.0], 1200);
+        $store->consume($id, 'attempt-1');
+
+        $this->assertFalse($store->reopen($id, 'attempt-2'), 'foreign attempts cannot reopen');
+        $this->assertSame('consumed', $store->get($id)['state']);
+        $this->assertTrue($store->reopen($id, 'attempt-1'));
+        $this->assertSame('open', $store->get($id)['state']);
     }
 
     public function testUnknownQuoteReturnsNull(): void
@@ -156,6 +168,66 @@ final class StoreDifferentialTest extends TestCase
         );
         $takeover = $store->claim('client-a', 'key-5', 'fp1', 3600);
         $this->assertTrue($takeover['claimed']);
+        $this->assertSame('in_flight', $takeover['existing']['state']);
+    }
+
+    public function testUnknownRowsAreTakenOverExactlyOnce(): void
+    {
+        $store = new IdempotencyStore(self::db());
+        $store->claim('client-a', 'key-unknown', 'fp1', 3600);
+        $store->mark('client-a', 'key-unknown', IdempotencyStore::STATE_UNKNOWN, null, null);
+
+        $first = $store->claim('client-a', 'key-unknown', 'fp1', 3600);
+        $this->assertTrue($first['claimed'], 'unknown rows are claimable for recovery');
+        $second = $store->claim('client-a', 'key-unknown', 'fp1', 3600);
+        $this->assertFalse($second['claimed'], 'the takeover is exclusive');
+        $this->assertSame('in_flight', $second['existing']['state']);
+    }
+
+    public function testMarkAndReleaseNeverTouchRecordedOutcomes(): void
+    {
+        $store = new IdempotencyStore(self::db());
+        $store->claim('client-a', 'key-guarded', 'fp1', 3600);
+        $store->mark('client-a', 'key-guarded', IdempotencyStore::STATE_DONE, 7, ['status' => 201, 'body' => ['x' => 1]]);
+
+        // A late loser cannot destroy or overwrite the recorded outcome.
+        $this->assertFalse($store->mark('client-a', 'key-guarded', IdempotencyStore::STATE_FAILED, null, null));
+        $store->release('client-a', 'key-guarded');
+        $row = $store->get('client-a', 'key-guarded');
+        $this->assertNotNull($row);
+        $this->assertSame('done', $row['state']);
+        $this->assertSame(7, $row['resa_id']);
+    }
+
+    public function testRecordedResponsesAreEncryptedAtRest(): void
+    {
+        $store = new IdempotencyStore(self::db());
+        $store->claim('client-a', 'key-secret', 'fp1', 3600);
+        $store->mark('client-a', 'key-secret', IdempotencyStore::STATE_DONE, 9, [
+            'status' => 201,
+            'body' => ['access_token' => 'rv_super_secret_token_value'],
+        ]);
+
+        $raw = self::db()->get_var(self::db()->prepare(
+            "SELECT response FROM {$this->db()->prefix}hbook_ai_idempotency
+             WHERE client_id = %s AND idem_key = %s",
+            'client-a',
+            'key-secret'
+        ));
+        $this->assertIsString($raw);
+        $this->assertStringNotContainsString('rv_super_secret_token_value', $raw, 'token is not stored in plaintext');
+        // …but the replay decodes it verbatim.
+        $this->assertSame(
+            'rv_super_secret_token_value',
+            $store->get('client-a', 'key-secret')['response']['body']['access_token']
+        );
+    }
+
+    public function testExpiredRowsAreInvisibleBeforePurge(): void
+    {
+        $store = new IdempotencyStore(self::db());
+        $store->claim('client-a', 'key-invisible', 'fp1', -10);
+        $this->assertNull($store->get('client-a', 'key-invisible'), 'TTL is enforced at read time');
     }
 
     public function testExpiredIdempotencyRowsArePurged(): void
@@ -216,6 +288,43 @@ final class StoreDifferentialTest extends TestCase
             '2027-04-09'
         );
         $this->assertNull($miss);
+    }
+
+    public function testCaptureNonceBindsRecoveryToTheAttempt(): void
+    {
+        $store = new CaptureStore(self::db());
+        $store->hookReservations();
+
+        // The loopback body carries the attempt nonce; the capture listener
+        // stores it from $_POST (the sub-request's form body).
+        $_POST['hbook-ai-attempt-nonce'] = 'abc123';
+        try {
+            self::createHBookReservation('CAPTR003');
+        } finally {
+            unset($_POST['hbook-ai-attempt-nonce']);
+        }
+
+        $found = $store->findSince(
+            gmdate('Y-m-d H:i:s', time() - 300),
+            self::ensureCustomer(),
+            7,
+            '2027-04-05',
+            '2027-04-08',
+            'abc123'
+        );
+        $this->assertNotNull($found);
+        $this->assertSame('CAPTR003', $found['alphanum_id']);
+
+        // A foreign attempt (or website booking) is never adopted.
+        $foreign = $store->findSince(
+            gmdate('Y-m-d H:i:s', time() - 300),
+            self::ensureCustomer(),
+            7,
+            '2027-04-05',
+            '2027-04-08',
+            'fff999'
+        );
+        $this->assertNull($foreign);
     }
 
     /**

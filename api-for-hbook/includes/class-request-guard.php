@@ -27,10 +27,22 @@ final class RequestGuard
     private ApiKeyAuth $auth;
     private RateLimiter $limiter;
 
+    /** @var array{id: string, scopes: list<string>}|null per-request memo */
+    private ?array $identity = null;
+
     public function __construct(ApiKeyAuth $auth, ?RateLimiter $limiter = null)
     {
         $this->auth = $auth;
         $this->limiter = $limiter ?? new RateLimiter();
+    }
+
+    private function rateLimited(): WP_Error
+    {
+        return new WP_Error(
+            self::ERROR_RATE_LIMITED,
+            'Rate limit exceeded. Retry later.',
+            ['status' => 429, 'retry_after' => 60]
+        );
     }
 
     /**
@@ -46,7 +58,16 @@ final class RequestGuard
             );
         }
 
+        // Per-IP budget is charged even for unauthenticated traffic so key
+        // brute force is bounded (brief v2 §10).
+        $limits = $this->rateLimits();
+        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        if ($ip !== '' && !$this->limiter->hit('ip:' . $ip, (int) ($limits['ip'] ?? 240), 60)) {
+            return $this->rateLimited();
+        }
+
         $identity = $this->identify($request);
+        $this->identity = $identity;
         if ($identity === null || !in_array($scope, $identity['scopes'], true)) {
             return new WP_Error(
                 self::ERROR_UNAUTHORIZED,
@@ -55,29 +76,23 @@ final class RequestGuard
             );
         }
 
-        $limits = $this->rateLimits();
         $perMinute = (int) ($limits[$scope] ?? 60);
-        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
-        $keyAllowed = $this->limiter->hit('key:' . $identity['id'] . ':' . $scope, $perMinute, 60);
-        $ipAllowed = $ip === ''
-            || $this->limiter->hit('ip:' . $ip, (int) ($limits['ip'] ?? 240), 60);
-        if (!$keyAllowed || !$ipAllowed) {
-            return new WP_Error(
-                self::ERROR_RATE_LIMITED,
-                'Rate limit exceeded. Retry later.',
-                ['status' => 429, 'retry_after' => 60]
-            );
+        if (!$this->limiter->hit('key:' . $identity['id'] . ':' . $scope, $perMinute, 60)) {
+            return $this->rateLimited();
         }
         return true;
     }
 
     /**
-     * Stable client id (API-key hash) binding quotes/idempotency keys.
+     * Stable client id (API-key hash or client label) binding quotes and
+     * idempotency keys.
      */
     public function clientId(WP_REST_Request $request): string
     {
-        $identity = $this->identify($request);
-        return $identity['id'] ?? '';
+        if ($this->identity === null) {
+            $this->identity = $this->identify($request);
+        }
+        return $this->identity['id'] ?? '';
     }
 
     /**
@@ -89,10 +104,17 @@ final class RequestGuard
         return $this->auth->identify($key);
     }
 
+    /**
+     * HTTPS is required everywhere except explicitly local/development
+     * environments (brief v2 §6: all routes HTTPS-only).
+     */
     private function httpsRequired(): bool
     {
-        $required = \wp_get_environment_type() === 'production';
-        return (bool) \apply_filters('hbook_ai_require_https', $required);
+        $env = \wp_get_environment_type();
+        return (bool) \apply_filters(
+            'hbook_ai_require_https',
+            !in_array($env, ['local', 'development'], true)
+        );
     }
 
     /**

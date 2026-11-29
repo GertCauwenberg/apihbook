@@ -16,6 +16,9 @@ if (!is_file($wpRoot . '/wp-load.php')) {
     exit(1);
 }
 
+// Failure-injection seams (unknown-outcome tests) — inert in production.
+define('HBOOK_AI_ENABLE_TEST_SEAMS', true);
+
 // Differential tests mutate globals ($_POST) between cases; keep WP quiet
 // about notices so assertion failures stay readable.
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE & ~E_WARNING);

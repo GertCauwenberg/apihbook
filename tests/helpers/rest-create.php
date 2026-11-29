@@ -11,6 +11,7 @@
  */
 
 $wpRoot = getenv('HBOOK_AI_WP_ROOT') ?: '/var/www/html';
+define('HBOOK_AI_ENABLE_TEST_SEAMS', true);
 require_once $wpRoot . '/wp-load.php';
 
 // Mirror the differential bootstrap environment (containerized loopback).

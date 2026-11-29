@@ -167,4 +167,13 @@ final class AdapterPayloadTest extends TestCase
         // The loopback body is form-encoded; arrays must be checkbox values.
         $this->assertNotSame('', http_build_query($post));
     }
+
+    public function testAttemptNonceRidesAlongWhenGiven(): void
+    {
+        $post = AdapterPayload::build(self::booking(), self::guest(), '', 'abc123');
+        $this->assertSame('abc123', $post['hbook-ai-attempt-nonce']);
+
+        $post = AdapterPayload::build(self::booking(), self::guest(), '');
+        $this->assertArrayNotHasKey('hbook-ai-attempt-nonce', $post);
+    }
 }

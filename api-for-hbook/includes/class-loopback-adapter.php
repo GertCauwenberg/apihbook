@@ -89,9 +89,13 @@ final class LoopbackAdapter
      */
     public function call(array $body): array
     {
-        $pre = \apply_filters('hbook_ai_loopback_pre_request', null, $body);
-        if ($pre instanceof WP_Error) {
-            return [null, $pre->get_error_message()];
+        // Failure-injection seams for the differential harness (unknown
+        // outcome tests); inert unless explicitly enabled.
+        if (\defined('HBOOK_AI_ENABLE_TEST_SEAMS')) {
+            $pre = \apply_filters('hbook_ai_loopback_pre_request', null, $body);
+            if ($pre instanceof WP_Error) {
+                return [null, $pre->get_error_message()];
+            }
         }
 
         $response = \wp_remote_post($this->adminAjaxUrl(), [
@@ -105,11 +109,14 @@ final class LoopbackAdapter
 
         // Test seam: discard a successfully delivered response to simulate a
         // timeout after the sub-request already created the reservation.
-        $filtered = \apply_filters('hbook_ai_loopback_response', $raw, $body);
-        if ($filtered === null) {
-            return [null, 'simulated_response_loss'];
+        if (\defined('HBOOK_AI_ENABLE_TEST_SEAMS')) {
+            $filtered = \apply_filters('hbook_ai_loopback_response', $raw, $body);
+            if ($filtered === null) {
+                return [null, 'simulated_response_loss'];
+            }
+            $raw = (string) $filtered;
         }
-        return [(string) $filtered, null];
+        return [$raw, null];
     }
 
     /**

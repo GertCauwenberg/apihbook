@@ -43,14 +43,22 @@ final class CaptureStore
     public function capture(array $resaInfo): void
     {
         $alphanum = (string) ($resaInfo['alphanum_id'] ?? '');
-        $this->record($this->resolveResaId($alphanum), $alphanum, $resaInfo);
+        // The attempt nonce rides along in the loopback form body (unknown
+        // keys are ignored by the handler); it binds this capture row to the
+        // API attempt that created the reservation.
+        $nonce = (string) ($_POST['hbook-ai-attempt-nonce'] ?? '');
+        if (!preg_match('/^[a-f0-9]{1,64}$/', $nonce)) {
+            $nonce = '';
+        }
+        $this->record($this->resolveResaId($alphanum), $alphanum, $resaInfo, $nonce);
     }
 
-    public function record(int $resaId, string $alphanumId, array $resaInfo): void
+    public function record(int $resaId, string $alphanumId, array $resaInfo, string $attemptNonce = ''): void
     {
         $this->db->insert($this->table(), [
             'resa_id' => $resaId,
             'alphanum_id' => $alphanumId,
+            'attempt_nonce' => $attemptNonce,
             'resa_info' => (string) wp_json_encode($resaInfo),
             'captured_at' => (string) \current_time('mysql', 1),
         ]);
@@ -71,12 +79,20 @@ final class CaptureStore
     /**
      * Fingerprint search for unknown-outcome recovery (brief v2 §7.4):
      * a reservation matching (customer, accommodation, dates) created at or
-     * after the given UTC timestamp.
+     * after the given UTC timestamp. When an attempt nonce is given, only
+     * captures written by that (client, idempotency key) pair match — a
+     * foreign or website booking in the same window is never adopted.
      *
      * @return array<string, mixed>|null
      */
-    public function findSince(string $capturedAfter, int $customerId, int $accomId, string $checkIn, string $checkOut): ?array
-    {
+    public function findSince(
+        string $capturedAfter,
+        int $customerId,
+        int $accomId,
+        string $checkIn,
+        string $checkOut,
+        ?string $attemptNonce = null
+    ): ?array {
         $rows = $this->db->get_results($this->db->prepare(
             "SELECT * FROM {$this->table()} WHERE captured_at >= %s ORDER BY id DESC",
             $capturedAfter
@@ -84,6 +100,9 @@ final class CaptureStore
         foreach ((array) $rows as $row) {
             $entry = $this->hydrate($row);
             if ($entry === null) {
+                continue;
+            }
+            if ($attemptNonce !== null && $entry['attempt_nonce'] !== $attemptNonce) {
                 continue;
             }
             $info = $entry['resa_info'];
@@ -130,6 +149,7 @@ final class CaptureStore
             'id' => (int) $row['id'],
             'resa_id' => (int) $row['resa_id'],
             'alphanum_id' => (string) $row['alphanum_id'],
+            'attempt_nonce' => (string) ($row['attempt_nonce'] ?? ''),
             'resa_info' => (array) json_decode((string) $row['resa_info'], true),
             'captured_at' => (string) $row['captured_at'],
         ];

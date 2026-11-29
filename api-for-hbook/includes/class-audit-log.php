@@ -38,7 +38,9 @@ final class AuditLog
         $this->db->insert($this->table(), [
             'correlation_id' => $correlationId,
             'client_id' => $clientId,
-            'idem_key' => $idemKey,
+            // Clients may embed personal data in idempotency keys — store a
+            // hash, never the plaintext (brief v2 §10).
+            'idem_key' => $idemKey === '' ? '' : substr(hash('sha256', $idemKey), 0, 16),
             'event' => $event,
             'resa_id' => $resaId,
             'payload' => (string) wp_json_encode($payload),

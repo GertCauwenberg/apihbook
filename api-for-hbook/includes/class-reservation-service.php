@@ -257,17 +257,29 @@ final class ReservationService
         if ($quote === null || $quote['client_id'] !== $clientId) {
             throw new BookingException('quote_not_found', 'Unknown quote.', 404);
         }
-        if ($quote['state'] === 'consumed') {
+        // Quote lifecycle only gates NEW attempts: retries of our own claim
+        // need the recovery path below even when the quote is already
+        // consumed or expired.
+        if ($existing === null && $quote['state'] === 'consumed') {
             throw new BookingException('quote_consumed', 'This quote has already been used.', 409);
         }
-        if ($this->isExpired($quote)) {
+        if ($existing === null && $this->isExpired($quote)) {
             throw new BookingException('quote_expired', 'This quote has expired.', 410);
         }
 
         $request = $quote['request'];
 
+        // Atomic claim (brief v2 §7.4): exactly one caller owns an attempt.
         $claim = $this->idempotency->claim($clientId, $idempotencyKey, $fingerprint, self::IDEMPOTENCY_TTL);
-        if (!$claim['claimed'] && ($claim['existing']['state'] ?? '') === IdempotencyStore::STATE_IN_FLIGHT) {
+        if (!$claim['claimed']) {
+            $row = $claim['existing'];
+            if (
+                $row !== null
+                && in_array($row['state'], [IdempotencyStore::STATE_DONE, IdempotencyStore::STATE_FAILED], true)
+                && is_array($row['response'])
+            ) {
+                return $this->replay($row['response']);
+            }
             throw new BookingException(
                 'idempotency_in_progress',
                 'Another attempt with this idempotency key is in progress.',
@@ -275,15 +287,36 @@ final class ReservationService
             );
         }
 
-        // Unknown outcome (timeout/crash/older attempt): the capture table
-        // decides whether a reservation already exists — never blindly retry
-        // without this check (brief v2 §7.4).
         if ($claim['existing'] !== null) {
+            // Took over an abandoned attempt: the capture table decides
+            // whether a reservation already exists — never blindly retry
+            // without this check (brief v2 §7.4).
             $recovered = $this->resolveUnknownOutcome($quote, $guest, $clientId, $idempotencyKey, $correlationId);
             if ($recovered !== null) {
                 return $recovered;
             }
-            $this->idempotency->mark($clientId, $idempotencyKey, IdempotencyStore::STATE_IN_FLIGHT, null, null);
+            // Recovery says "not created". An expired quote is terminal; a
+            // quote consumed by our own earlier attempt is given back to the
+            // market so the retry can book; one consumed by anyone else is
+            // terminal (single-use quotes, brief v2 §8).
+            if ($this->isExpired($quote)) {
+                $this->idempotency->mark($clientId, $idempotencyKey, IdempotencyStore::STATE_FAILED, null, [
+                    'status' => 410,
+                    'body' => ['code' => 'quote_expired', 'message' => 'This quote has expired.'],
+                ]);
+                throw new BookingException('quote_expired', 'This quote has expired.', 410);
+            }
+            if ($quote['state'] === 'consumed') {
+                $nonce = self::attemptNonce($clientId, $idempotencyKey);
+                if (($quote['commit_key'] ?? '') !== $nonce || !$this->quotes->reopen((string) $quote['quote_id'], $nonce)) {
+                    $this->idempotency->mark($clientId, $idempotencyKey, IdempotencyStore::STATE_FAILED, null, [
+                        'status' => 409,
+                        'body' => ['code' => 'quote_consumed', 'message' => 'This quote has already been used.'],
+                    ]);
+                    throw new BookingException('quote_consumed', 'This quote has already been used.', 409);
+                }
+                $quote['state'] = 'open';
+            }
         }
 
         // Pre-create drift guard (brief v2 §8.4): recompute immediately
@@ -300,7 +333,9 @@ final class ReservationService
         // Test seam: the post-create discrepancy edge (§8.4) exists precisely
         // because config can change faster than this recompute observes; the
         // differential harness uses this filter to reproduce that window.
-        $current = (array) \apply_filters('hbook_ai_quote_recompute', $current, $request);
+        if (\defined('HBOOK_AI_ENABLE_TEST_SEAMS')) {
+            $current = (array) \apply_filters('hbook_ai_quote_recompute', $current, $request);
+        }
         $diff = QuoteComparator::diff($quote['snapshot'], $current);
         if ($diff !== []) {
             // Nothing was attempted: release the claim so the key stays
@@ -343,7 +378,14 @@ final class ReservationService
             $couponId = (string) ($coupon['id'] ?? '');
         }
 
-        return $this->attemptBooking($quote, $guest, $clientId, $idempotencyKey, $couponId, $correlationId);
+        return $this->attemptBooking(
+            $quote,
+            $guest,
+            $clientId,
+            $idempotencyKey,
+            $couponId,
+            $correlationId
+        );
     }
 
     // ------------------------------------------------------------------
@@ -399,6 +441,7 @@ final class ReservationService
         string $correlationId
     ): array {
         $request = $quote['request'];
+        $attemptNonce = self::attemptNonce($clientId, $idempotencyKey);
         $lockKey = self::lockKey($request);
         if (!$this->acquireLock($lockKey)) {
             // Nothing was attempted: release so the key stays reusable.
@@ -411,7 +454,15 @@ final class ReservationService
         }
 
         try {
-            $body = AdapterPayload::build($request, $guest, $couponId);
+            // Commit the single-use quote inside the critical section (brief
+            // v2 §8): two parallel attempts with different keys cannot both
+            // book from one quote, whatever the confirmation options.
+            if (!$this->quotes->consume((string) $quote['quote_id'], $attemptNonce)) {
+                $this->idempotency->release($clientId, $idempotencyKey);
+                throw new BookingException('quote_consumed', 'This quote has already been used.', 409);
+            }
+
+            $body = AdapterPayload::build($request, $guest, $couponId, $attemptNonce);
             $this->audit->record('booking_attempt', $correlationId, $clientId, 0, $idempotencyKey, [
                 'quote_id' => $quote['quote_id'],
                 'total' => (float) ($quote['snapshot']['total'] ?? 0),
@@ -480,7 +531,9 @@ final class ReservationService
                 );
             }
 
-            // Handler-side rejection: terminal, nothing was created.
+            // Handler-side rejection: terminal, nothing was created — give
+            // the quote back to the market.
+            $this->quotes->reopen((string) $quote['quote_id'], $attemptNonce);
             $this->idempotency->mark($clientId, $idempotencyKey, IdempotencyStore::STATE_FAILED, null, [
                 'status' => (int) $translated['status'],
                 'body' => [
@@ -521,7 +574,6 @@ final class ReservationService
         $resaId = (int) $row['id'];
         $presented = ReservationPresenter::present($row, $guest->guestData());
         $token = $this->tokens->issue($resaId, (string) $presented['reference']);
-        $this->quotes->consume((string) $quote['quote_id']);
         if ($origin === 'recovered') {
             $this->audit->record('outcome_recovered', $correlationId, $clientId, $resaId, $idempotencyKey, [
                 'quote_id' => $quote['quote_id'],
@@ -585,8 +637,9 @@ final class ReservationService
     // ------------------------------------------------------------------
 
     /**
-     * Look for a captured reservation matching this request's fingerprint
-     * (email -> customer, accommodation, dates) created since the claim.
+     * Look for a captured reservation matching this request's fingerprint,
+     * bound to this idempotency key's attempt nonce and created since the
+     * claim (brief v2 §7.4).
      *
      * @param array<string, mixed> $quote
      * @return array<string, mixed>|null reservation row when found
@@ -594,12 +647,15 @@ final class ReservationService
     private function findCaptured(array $quote, GuestDetails $guest, string $clientId, string $idempotencyKey): ?array
     {
         $request = $quote['request'];
+        // The claim's creation time bounds the search: captures can only
+        // appear after the first attempt started (updated_at moves with
+        // takeovers and would hide an older crash's reservation).
         $claim = $this->idempotency->get($clientId, $idempotencyKey);
         $since = gmdate('Y-m-d H:i:s', time() - self::RECOVERY_SKEW);
         if ($claim !== null) {
             $since = gmdate(
                 'Y-m-d H:i:s',
-                strtotime((string) $claim['updated_at']) - self::RECOVERY_SKEW
+                strtotime((string) $claim['created_at']) - self::RECOVERY_SKEW
             );
         }
         $customerId = (int) $this->bridge->getCustomerId($guest->email());
@@ -611,7 +667,8 @@ final class ReservationService
             $customerId,
             (int) $request['accommodation_id'],
             (string) $request['check_in'],
-            (string) $request['check_out']
+            (string) $request['check_out'],
+            self::attemptNonce($clientId, $idempotencyKey)
         );
         if ($capture === null) {
             return null;
@@ -715,6 +772,16 @@ final class ReservationService
             . '|' . (string) $request['check_in']
             . '|' . (string) $request['check_out'];
         return 'hbook_ai_resa_' . substr(hash('sha256', $material), 0, 40);
+    }
+
+    /**
+     * Per-(client, key) attempt nonce sent through the loopback body and
+     * stored by the capture listener: recovery only ever adopts reservations
+     * created by this key's own attempts, never foreign or website bookings.
+     */
+    public static function attemptNonce(string $clientId, string $idempotencyKey): string
+    {
+        return substr(hash('sha256', $clientId . '|' . $idempotencyKey), 0, 32);
     }
 
     private function acquireLock(string $lockKey): bool

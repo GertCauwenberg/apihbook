@@ -17,6 +17,11 @@ final class Schema
 {
     public const CRON_HOOK = 'hbook_ai_daily_cleanup';
 
+    /** Bump when the table definitions change; gates install() per request. */
+    public const DB_VERSION = '3';
+
+    public const OPTION_DB_VERSION = 'hbook_ai_db_version';
+
     public static function install(): void
     {
         global $wpdb;
@@ -32,6 +37,7 @@ final class Schema
             request longtext NOT NULL,
             snapshot longtext NOT NULL,
             state varchar(16) NOT NULL DEFAULT 'open',
+            commit_key varchar(128) NOT NULL DEFAULT '',
             created_at datetime NOT NULL,
             expires_at datetime NOT NULL,
             PRIMARY KEY  (quote_id),
@@ -61,6 +67,7 @@ final class Schema
             id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             resa_id bigint(20) unsigned NOT NULL DEFAULT 0,
             alphanum_id varchar(16) NOT NULL DEFAULT '',
+            attempt_nonce varchar(64) NOT NULL DEFAULT '',
             resa_info longtext NOT NULL,
             captured_at datetime NOT NULL,
             PRIMARY KEY  (id),
@@ -109,6 +116,19 @@ final class Schema
         if (!\wp_next_scheduled(self::CRON_HOOK)) {
             \wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::CRON_HOOK);
         }
+
+        \update_option(self::OPTION_DB_VERSION, self::DB_VERSION, false);
+    }
+
+    /**
+     * Per-request gate: dbDelta introspects every table — only run it when
+     * the schema version changed (activation hook and upgrades).
+     */
+    public static function installIfNeeded(): void
+    {
+        if ((string) \get_option(self::OPTION_DB_VERSION) !== self::DB_VERSION) {
+            self::install();
+        }
     }
 
     /**
@@ -122,18 +142,18 @@ final class Schema
         }
         \delete_option('hbook_ai_api_keys');
         \delete_option('hbook_ai_loopback_status');
+        \delete_option(self::OPTION_DB_VERSION);
         \wp_clear_scheduled_hook(self::CRON_HOOK);
     }
 
     /**
      * TTL cleanup for quotes, idempotency rows and rate windows, plus age
-     * limits for captures and audit rows. Opportunistic (called on writes)
-     * and scheduled daily.
+     * limits for captures and audit rows. Scheduled daily (the stores also
+     * filter expired rows on read).
      */
     public static function purgeExpired(): void
     {
         global $wpdb;
-        $now = \current_time('mysql', 1);
 
         (new QuoteStore($wpdb))->purgeExpired();
         (new IdempotencyStore($wpdb))->purgeExpired();

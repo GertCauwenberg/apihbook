@@ -36,10 +36,16 @@ final class AdapterPayload
      * } $booking validated stay request
      * @param GuestDetails $guest validated guest details
      * @param string $couponId pre-validated coupon id ('' when none)
+     * @param string $attemptNonce per-(client, key) nonce recorded by the
+     *        capture listener; the handler ignores unknown keys
      * @return array<string, string|list<string>> $_POST-shaped body
      */
-    public static function build(array $booking, GuestDetails $guest, string $couponId): array
-    {
+    public static function build(
+        array $booking,
+        GuestDetails $guest,
+        string $couponId,
+        string $attemptNonce = ''
+    ): array {
         $post = [
             'hb-details-check-in' => (string) $booking['check_in'],
             'hb-details-check-out' => (string) $booking['check_out'],
@@ -53,6 +59,9 @@ final class AdapterPayload
             'hb-payment-gateway' => '',
             'hb-pre-validated-coupon-id' => $couponId,
         ];
+        if ($attemptNonce !== '') {
+            $post['hbook-ai-attempt-nonce'] = $attemptNonce;
+        }
 
         foreach ((array) ($booking['options'] ?? []) as $entry) {
             $optionId = (int) $entry['option_id'];

@@ -59,7 +59,7 @@ add_action('plugins_loaded', static function (): void {
         return;
     }
 
-    \HBookAiApi\Schema::install();
+    \HBookAiApi\Schema::installIfNeeded();
 
     add_action('rest_api_init', static function () use ($bridge): void {
         $auth = new \HBookAiApi\ApiKeyAuth();
@@ -86,7 +86,7 @@ add_action('plugins_loaded', static function (): void {
     });
 });
 
-// CLI helper for issuing API keys: `wp hbook-ai-key create --scope=book`.
+// CLI helpers for key lifecycle and token revocation.
 if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command('hbook-ai-key', new class {
         /**
@@ -142,6 +142,57 @@ if (defined('WP_CLI') && WP_CLI) {
             } catch (\InvalidArgumentException $error) {
                 \WP_CLI::error($error->getMessage());
             }
+        }
+
+        /**
+         * Revoke an API key by plaintext value (brief v2 §10).
+         *
+         * ## OPTIONS
+         *
+         * <key>
+         * : The plaintext key (hai_...) to revoke.
+         *
+         * ## EXAMPLES
+         *
+         *     wp hbook-ai-key revoke hai_abc123...
+         *
+         * @param array<int, string> $args
+         * @param array<string, mixed> $assoc
+         */
+        public function revoke(array $args, array $assoc): void {
+            $auth = new \HBookAiApi\ApiKeyAuth();
+            if ($auth->revokeKey((string) ($args[0] ?? ''))) {
+                \WP_CLI::success('Key revoked.');
+            } else {
+                \WP_CLI::error('Unknown key.');
+            }
+        }
+    });
+
+    \WP_CLI::add_command('hbook-ai-token', new class {
+        /**
+         * Revoke the reservation access token for a reservation.
+         *
+         * ## OPTIONS
+         *
+         * <resa_id>
+         * : Numeric reservation id.
+         *
+         * ## EXAMPLES
+         *
+         *     wp hbook-ai-token revoke 42
+         *
+         * @param array<int, string> $args
+         * @param array<string, mixed> $assoc
+         */
+        public function revoke(array $args, array $assoc): void
+        {
+            $resaId = (int) ($args[0] ?? 0);
+            if ($resaId <= 0) {
+                \WP_CLI::error('A numeric reservation id is required.');
+            }
+            (new \HBookAiApi\TokenStore())->revoke($resaId);
+            \WP_CLI::success("Token for reservation {$resaId} revoked.");
         }
     });
 }

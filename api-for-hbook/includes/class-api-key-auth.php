@@ -49,6 +49,7 @@ final class ApiKeyAuth
             'hash' => $this->hash($plaintext),
             'scopes' => array_values(array_unique($scopes)),
             'client' => $client,
+            'revoked' => 0,
             'created' => gmdate('c'),
         ];
         \update_option(self::OPTION_NAME, $keys, false);
@@ -56,9 +57,31 @@ final class ApiKeyAuth
     }
 
     /**
+     * Revoke a key by its plaintext value (brief v2 §10: keys must be
+     * revocable). Returns false when the key is unknown.
+     */
+    public function revokeKey(string $plaintext): bool
+    {
+        $candidate = $this->hash($plaintext);
+        $keys = $this->loadKeys();
+        $revoked = false;
+        foreach ($keys as $index => $entry) {
+            if ((string) ($entry['hash'] ?? '') === $candidate) {
+                $keys[$index]['revoked'] = 1;
+                $revoked = true;
+            }
+        }
+        if ($revoked) {
+            \update_option(self::OPTION_NAME, $keys, false);
+        }
+        return $revoked;
+    }
+
+    /**
      * Validate an incoming key and resolve its client identity. The client
      * label (or the key hash when unlabeled) is the stable client id used to
-     * bind quotes and idempotency keys (brief v2 §7.4, §8).
+     * bind quotes and idempotency keys (brief v2 §7.4, §8). Revoked keys
+     * never resolve.
      *
      * @return array{id: string, scopes: list<string>}|null
      */
@@ -71,6 +94,9 @@ final class ApiKeyAuth
         foreach ($this->loadKeys() as $entry) {
             $stored = (string) ($entry['hash'] ?? '');
             if ($stored !== '' && hash_equals($stored, $candidate)) {
+                if (!empty($entry['revoked'])) {
+                    return null;
+                }
                 $client = (string) ($entry['client'] ?? '');
                 return [
                     'id' => $client !== '' ? 'c:' . $client : $stored,
@@ -89,17 +115,8 @@ final class ApiKeyAuth
      */
     public function authorize(string $key, string $scope = self::SCOPE_READ): bool
     {
-        if ($key === '') {
-            return false;
-        }
-        $candidate = $this->hash($key);
-        foreach ($this->loadKeys() as $entry) {
-            $stored = (string) ($entry['hash'] ?? '');
-            if ($stored !== '' && hash_equals($stored, $candidate)) {
-                return in_array($scope, (array) ($entry['scopes'] ?? []), true);
-            }
-        }
-        return false;
+        $identity = $this->identify($key);
+        return $identity !== null && in_array($scope, $identity['scopes'], true);
     }
 
     /**

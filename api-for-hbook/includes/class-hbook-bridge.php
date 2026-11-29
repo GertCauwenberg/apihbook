@@ -331,7 +331,9 @@ final class HBookBridge implements HBookGateway
     public function bookingErrorMap(): array
     {
         $map = [];
-        $noLonger = (string) $this->utils()->get_string('accom_no_longer_available');
+        // The handler's error strings pass through HbUtils::hb_esc()
+        // (esc_html) before JSON encoding — map against the escaped form.
+        $noLonger = esc_html((string) $this->utils()->get_string('accom_no_longer_available'));
         if ($noLonger !== '') {
             $map[$noLonger] = 'sold_out';
         }

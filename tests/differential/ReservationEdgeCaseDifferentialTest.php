@@ -439,4 +439,88 @@ final class ReservationEdgeCaseDifferentialTest extends TestCase
         proc_close($process);
         return $out;
     }
+
+    // ------------------------------------------------------------------
+    // Unknown-outcome recovery window (crash + delayed retry)
+    // ------------------------------------------------------------------
+
+    public function testRecoveryFindsCapturesFromTheOriginalAttemptTime(): void
+    {
+        $stay = self::stay();
+        $guest = self::guest('crash-window@example.com');
+        $quote = $this->quote($stay);
+        $payload = $this->createPayload($quote, 'crash-window', $guest);
+
+        // Attempt 1 dies before the sub-request runs: outcome unknown.
+        $abort = static fn ($pre) => new \WP_Error('http_request_failed', 'process died');
+        add_filter('hbook_ai_loopback_pre_request', $abort, 10, 1);
+        $error = $this->errorFrom($this->call('POST', '/reservations', $payload, self::$bookKey));
+        remove_filter('hbook_ai_loopback_pre_request', $abort, 10);
+        $this->assertSame('outcome_unknown', $error['code']);
+
+        // …but the crashed attempt HAD created the reservation an hour ago
+        // (capture row written then). The claim row's updated_at is recent
+        // (a takeover refreshed it) while created_at is old — recovery must
+        // search from the claim's creation time or it misses the capture.
+        $db = $this->db();
+        $hbdb = new \HbDataBaseActions();
+        $email = 'crash-window@example.com';
+        $customerId = (int) $hbdb->get_customer_id($email);
+        if (!$customerId) {
+            $customerId = (int) $hbdb->create_customer($email, ['first_name' => 'Crash']);
+        }
+        $this->assertGreaterThan(0, $customerId);
+        $alphanum = 'CRASHW' . random_int(10, 99);
+        $resaId = (int) $hbdb->create_resa([
+            'check_in' => $stay['check_in'],
+            'check_out' => $stay['check_out'],
+            'adults' => 2,
+            'children' => 0,
+            'accom_id' => (int) $stay['accommodation_id'],
+            'accom_num' => 1,
+            'accom_price' => 300,
+            'discount' => '{"accom":[],"global":[]}',
+            'price' => 300,
+            'deposit' => 90,
+            'customer_id' => $customerId,
+            'additional_info' => [],
+            'options' => '{}',
+            'fees' => '[]',
+            'coupon' => '',
+            'coupon_value' => 0,
+            'booking_form_num' => 0,
+            'payment_type' => 'offline',
+            'paid' => 0,
+            'payment_token' => '',
+            'payment_gateway' => '',
+            'amount_to_pay' => 0,
+            'payment_info' => '',
+            'alphanum_id' => $alphanum,
+            'invoice_counter' => 1,
+            'status' => 'new',
+        ]);
+        $this->assertGreaterThan(0, $resaId);
+
+        $nonce = \HBookAiApi\ReservationService::attemptNonce('c:edge-client', (string) $payload['idempotency_key']);
+        (new \HBookAiApi\CaptureStore($db))->record($resaId, $alphanum, [
+            'customer_id' => $customerId,
+            'accom_id' => (int) $stay['accommodation_id'],
+            'check_in' => $stay['check_in'],
+            'check_out' => $stay['check_out'],
+        ], $nonce);
+
+        $hourAgo = gmdate('Y-m-d H:i:s', time() - 3600);
+        $db->update($db->prefix . 'hbook_ai_captures', ['captured_at' => $hourAgo], ['alphanum_id' => $alphanum]);
+        $db->update($db->prefix . 'hbook_ai_idempotency', ['created_at' => $hourAgo], [
+            'client_id' => 'c:edge-client',
+            'idem_key' => (string) $payload['idempotency_key'],
+        ]);
+
+        // Delayed retry resolves via the capture — not a double booking.
+        $retry = $this->call('POST', '/reservations', $payload, self::$bookKey);
+        $this->assertNull($this->errorFrom($retry), 'recovery finds the crashed attempt');
+        $body = (array) $retry->get_data();
+        $this->assertSame('recovered', $body['outcome']);
+        $this->assertSame(1, $this->countReservationsFor('crash-window@example.com'));
+    }
 }
