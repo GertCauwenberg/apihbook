@@ -1,0 +1,157 @@
+<?php
+/**
+ * Request validation with a stable machine-readable error-code model.
+ *
+ * Pure PHP (WordPress-free) so it is unit-testable on the host. The REST
+ * layer maps these codes onto HTTP responses per brief v2 §6.
+ *
+ * @package HBookAiApi
+ */
+
+declare(strict_types=1);
+
+namespace HBookAiApi;
+
+final class RequestValidator
+{
+    // Stable error codes (brief v2 §6). Never renamed; only added to.
+    public const INVALID_DATE_FORMAT = 'invalid_date_format';
+    public const INVALID_DATE_ORDER = 'invalid_date_order';
+    public const PAST_DATE = 'past_date';
+    public const INVALID_GUEST_COUNT = 'invalid_guest_count';
+    public const INVALID_ID = 'invalid_id';
+    public const MALFORMED_OPTION = 'malformed_option';
+    public const INVALID_OPTION_QUANTITY = 'invalid_option_quantity';
+    public const INVALID_COUPON_CODE = 'invalid_coupon_code';
+
+    private const DATE_PATTERN = '/^\d{4}-\d{2}-\d{2}$/';
+    private const MAX_GUESTS = 100;
+    private const MAX_COUPON_LENGTH = 64;
+
+    private string $today;
+
+    public function __construct(string $today)
+    {
+        $this->today = $today;
+    }
+
+    /**
+     * Validate the stay-search core: dates and occupancy.
+     *
+     * @param array{check_in?: mixed, check_out?: mixed} $input
+     * @param mixed $adults
+     * @param mixed $children
+     * @return list<string> error codes; empty when valid
+     */
+    public function validateStay(array $input, $adults, $children): array
+    {
+        $errors = [];
+        $checkIn = isset($input['check_in']) && is_string($input['check_in']) ? $input['check_in'] : '';
+        $checkOut = isset($input['check_out']) && is_string($input['check_out']) ? $input['check_out'] : '';
+
+        $datesValid = true;
+        foreach ([$checkIn, $checkOut] as $date) {
+            if (!preg_match(self::DATE_PATTERN, $date) || !$this->isRealDate($date)) {
+                $errors[] = self::INVALID_DATE_FORMAT;
+                $datesValid = false;
+            }
+        }
+
+        if ($datesValid) {
+            if ($checkOut <= $checkIn) {
+                $errors[] = self::INVALID_DATE_ORDER;
+            } elseif ($checkIn < $this->today) {
+                $errors[] = self::PAST_DATE;
+            }
+        }
+
+        if (!$this->isGuestCountValid($adults) || !$this->isGuestCountValid($children)) {
+            $errors[] = self::INVALID_GUEST_COUNT;
+        } elseif ($adults + $children > self::MAX_GUESTS) {
+            $errors[] = self::INVALID_GUEST_COUNT;
+        } elseif ((int) $adults < 1) {
+            // At least one adult is required for a bookable stay.
+            $errors[] = self::INVALID_GUEST_COUNT;
+        }
+
+        return $errors;
+    }
+
+    /**
+     * @param mixed $id
+     * @return list<string>
+     */
+    public function validateAccommodationId($id): array
+    {
+        if (!is_int($id) || $id < 1) {
+            return [self::INVALID_ID];
+        }
+        return [];
+    }
+
+    /**
+     * Validate the options list. Each option is one of:
+     *   {option_id, quantity}          quantity-type options
+     *   {option_id, choice_id}         single/multiple-choice options
+     *
+     * @param list<array<string, mixed>> $options
+     * @return list<string>
+     */
+    public function validateOptions(array $options): array
+    {
+        $errors = [];
+        foreach ($options as $option) {
+            if (!is_array($option) || !isset($option['option_id']) || !is_int($option['option_id'])) {
+                $errors[] = self::MALFORMED_OPTION;
+                continue;
+            }
+            $hasQuantity = isset($option['quantity']);
+            $hasChoice = isset($option['choice_id']);
+            if ($hasQuantity === $hasChoice) {
+                // Exactly one of quantity/choice_id must be present.
+                $errors[] = self::MALFORMED_OPTION;
+                continue;
+            }
+            if ($hasChoice && (!is_int($option['choice_id']) || $option['choice_id'] < 1)) {
+                $errors[] = self::MALFORMED_OPTION;
+                continue;
+            }
+            if ($hasQuantity && (!is_int($option['quantity']) || $option['quantity'] < 0)) {
+                $errors[] = self::INVALID_OPTION_QUANTITY;
+            }
+        }
+        return $errors;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function validateCouponCode(string $code): array
+    {
+        if ($code === '') {
+            return [];
+        }
+        if (strlen($code) > self::MAX_COUPON_LENGTH || preg_match('/[^\x20-\x7E]/', $code)) {
+            return [self::INVALID_COUPON_CODE];
+        }
+        // Coupon codes are plain tokens; reject markup-ish content outright.
+        if ($code !== strip_tags($code)) {
+            return [self::INVALID_COUPON_CODE];
+        }
+        return [];
+    }
+
+    /**
+     * @param mixed $value
+     */
+    private function isGuestCountValid($value): bool
+    {
+        return is_int($value) && $value >= 0 && $value <= self::MAX_GUESTS;
+    }
+
+    private function isRealDate(string $date): bool
+    {
+        $parsed = date_create($date);
+        return $parsed !== false && $parsed->format('Y-m-d') === $date;
+    }
+}

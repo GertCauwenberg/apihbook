@@ -12,6 +12,9 @@ __pycache__/
 *.pyc
 .venv/
 
+# PHPUnit
+.phpunit.result.cache
+
 # Editor/OS noise
 .DS_Store
 *.swp
