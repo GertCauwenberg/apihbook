@@ -9,10 +9,12 @@
  *   POST /price
  *   POST /coupons/validate
  *
- * Stable error model: every error body is
- *   {"error": {"code": "<stable_id>", "message": "...", "details": [...]}}
- * Validation failures carry the RequestValidator codes; business-rule
- * failures carry the codes below. Never leaks customer/reservation data.
+ * Stable error model: every error is a WP_Error serialized as
+ *   {"code": "<stable_id>", "message": "...",
+ *    "data": {"status": <http>, "details": ["<stable_id>", ...]}}
+ * The stable contract is `code` plus `data.details[]` entries; validation
+ * failures carry RequestValidator codes, business-rule failures carry the
+ * codes below. Never leaks customer/reservation data.
  *
  * @package HBookAiApi
  */
@@ -33,9 +35,9 @@ final class RestController
 
     // Business-rule error codes (validation codes live in RequestValidator).
     public const NOT_FOUND = 'not_found';
+    public const RULE_VIOLATION = 'rule_violation';
     public const UNPRICEABLE = 'unpriceable';
     public const INVALID_COUPON = 'invalid_coupon';
-    public const HBOOK_UNAVAILABLE = 'hbook_unavailable';
     public const INTERNAL_ERROR = 'internal_error';
 
     private HBookBridge $bridge;
@@ -203,17 +205,45 @@ final class RestController
             } else {
                 $errors = array_merge($errors, $validator->validateOptions($options));
             }
-            $couponCode = (string) ($request->get_param('coupon_code') ?? '');
-            $errors = array_merge($errors, $validator->validateCouponCode($couponCode));
+            $rawCoupon = $request->get_param('coupon_code');
+            if ($rawCoupon !== null && !is_string($rawCoupon)) {
+                $errors[] = RequestValidator::INVALID_COUPON_CODE;
+                $couponCode = '';
+            } else {
+                $couponCode = (string) ($rawCoupon ?? '');
+                $errors = array_merge($errors, $validator->validateCouponCode($couponCode));
+            }
             if ($errors) {
                 return $this->validationError($errors);
             }
 
+            $accomId = (int) $request->get_param('accommodation_id');
+            $checkIn = (string) $request->get_param('check_in');
+            $checkOut = (string) $request->get_param('check_out');
+
+            // Bookability gate (docs/phase-0/04 §4.2): rule-violating stays
+            // are rejected even when HBook would return a number.
+            $evaluator = new BookabilityRules(
+                fn (string $date) => $this->bridge->getSeason($date)
+            );
+            if (!$evaluator->isBookable(
+                $this->bridge->getBookabilityMeta($accomId),
+                $this->bridge->getBookingRules($accomId),
+                $checkIn,
+                $checkOut
+            )) {
+                return $this->error(
+                    self::RULE_VIOLATION,
+                    'Stay violates booking rules.',
+                    422
+                );
+            }
+
             try {
                 $quote = $this->quotes()->quote([
-                    'accommodation_id' => (int) $request->get_param('accommodation_id'),
-                    'check_in' => (string) $request->get_param('check_in'),
-                    'check_out' => (string) $request->get_param('check_out'),
+                    'accommodation_id' => $accomId,
+                    'check_in' => $checkIn,
+                    'check_out' => $checkOut,
                     'adults' => (int) $request->get_param('adults'),
                     'children' => (int) $request->get_param('children'),
                     'options' => array_values((array) $options),
@@ -243,7 +273,11 @@ final class RestController
     {
         return $this->guarded(function () use ($request) {
             $validator = $this->validator();
-            $couponCode = (string) ($request->get_param('coupon_code') ?? '');
+            $rawCoupon = $request->get_param('coupon_code');
+            if ($rawCoupon === null || !is_string($rawCoupon)) {
+                return $this->validationError([RequestValidator::INVALID_COUPON_CODE]);
+            }
+            $couponCode = $rawCoupon;
             $errors = $validator->validateCouponCode($couponCode);
             $errors = array_merge(
                 $errors,
@@ -287,7 +321,8 @@ final class RestController
 
     private function validator(): RequestValidator
     {
-        return new RequestValidator(\gmdate('Y-m-d'));
+        // Site-local "today" (matches how guests perceive dates), not UTC.
+        return new RequestValidator((string) \current_time('Y-m-d'));
     }
 
     private function availability(): AvailabilityService

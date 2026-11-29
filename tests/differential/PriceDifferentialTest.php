@@ -137,19 +137,37 @@ final class PriceDifferentialTest extends TestCase
             );
 
             $context = "fixture {$fixtureName} stay #{$i} ({$checkIn}..{$checkOut})";
+
+            // The summary's raw attributes are computed with
+            // HbUtils::round_price (2 decimals unless no_decimals), while
+            // hb_create_resa's stored price/amount_to_pay use the currency
+            // rule (integer for HUF/JPY/TWD, hb_create_resa:478-485). Where
+            // the two HBook paths disagree (HUF/JPY/TWD with decimals
+            // precision), the create path is the source of truth per
+            // brief v2 §5.3 — re-round the oracle accordingly. Identity for
+            // USD and no_decimals fixtures.
+            $currencyRounding = in_array((string) get_option('hb_currency'), ['HUF', 'JPY', 'TWD'], true)
+                || (string) get_option('hb_price_precision') === 'no_decimals';
+            $expectedTotal = $currencyRounding
+                ? (float) round($website['total'])
+                : (float) round($website['total'], 2);
+            $expectedDeposit = $currencyRounding
+                ? (float) round($website['deposit'])
+                : (float) round($website['deposit'], 2);
+
             $this->assertEqualsWithDelta(
-                $website['total'],
+                $expectedTotal,
                 $quote['amount_to_pay'],
                 0.01,
                 "{$context}: total diverges (website={$website['total']}, "
-                . "api={$quote['amount_to_pay']})"
+                . "expected={$expectedTotal}, api={$quote['amount_to_pay']})"
             );
             $this->assertEqualsWithDelta(
-                $website['deposit'],
+                $expectedDeposit,
                 $quote['amount_to_pay_deposit'],
                 0.01,
                 "{$context}: deposit diverges (website={$website['deposit']}, "
-                . "api={$quote['amount_to_pay_deposit']})"
+                . "expected={$expectedDeposit}, api={$quote['amount_to_pay_deposit']})"
             );
         }
     }

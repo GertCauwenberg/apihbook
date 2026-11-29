@@ -122,7 +122,9 @@ final class QuoteCalculator
             'accom_total' => $accomSubtotal,
             'discount' => $priceResult['prices']['discount'] ?? [],
             'extras' => $optionsSubtotal,
-            'total' => $priceAfterDiscounts,
+            // Floored before the fee loop, mirroring hb_create_resa:408-410:
+            // percentage fees read this key as their base.
+            'total' => max(0.0, $priceAfterDiscounts),
         ];
         $resaInfo = [
             'check_in' => $checkIn,
@@ -138,10 +140,14 @@ final class QuoteCalculator
             }
         }
 
-        // Steps 7–8: floor, then deposit on the unrounded total, then round.
+        // Steps 7–8: floor the pre-fee base (HBook floors prices['total']
+        // before the fee loop, front-end-ajax-actions.php:408-410), then
+        // deposit on the floored total, then final-round price and deposit
+        // with the currency rule (hb_create_resa:478-485: integer for
+        // HUF/JPY/TWD or no_decimals — distinct from HbUtils::round_price).
         $totalUnrounded = max(0.0, $priceAfterDiscounts + $feesTotal);
-        $total = $this->gateway->roundPrice($totalUnrounded);
-        $deposit = $this->gateway->roundPrice(
+        $total = $this->finalRound($totalUnrounded);
+        $deposit = $this->finalRound(
             $this->gateway->deposit($checkIn, $checkOut, $totalUnrounded)
         );
 
@@ -172,6 +178,16 @@ final class QuoteCalculator
     }
 
     /**
+     * Final price/deposit rounding per hb_create_resa:478-485 — integer for
+     * HUF/JPY/TWD currencies or no_decimals precision. Intermediate amounts
+     * keep using HbUtils::round_price semantics (gateway->roundPrice).
+     */
+    private function finalRound(float $value): float
+    {
+        return $this->gateway->usesIntegerRounding() ? round($value) : round($value, 2);
+    }
+
+    /**
      * @param list<array{option_id: int, quantity?: int, choice_id?: int}> $optionsRequest
      * @param list<array<string, mixed>> $optionsMeta
      * @param array<string, float> $priceMap
@@ -190,17 +206,29 @@ final class QuoteCalculator
 
         $subtotal = 0.0;
         $chosen = [];
+        $seen = [];
         foreach ($optionsRequest as $entry) {
             $optionId = (int) ($entry['option_id'] ?? 0);
             if (!isset($metaById[$optionId])) {
                 throw new InvalidArgumentException("unknown option: {$optionId}");
             }
+            // HBook prices each option once (hb_create_resa iterates the DB
+            // option list): reject duplicate entries rather than double-charge.
+            if (isset($seen[$optionId])) {
+                throw new InvalidArgumentException("duplicate option: {$optionId}");
+            }
+            $seen[$optionId] = true;
             $meta = $metaById[$optionId];
             $applyToType = (string) ($meta['apply_to_type'] ?? '');
             $isQuantityType = ($applyToType === 'quantity' || $applyToType === 'quantity-per-day');
 
             if ($isQuantityType) {
-                $quantity = (int) ($entry['quantity'] ?? 0);
+                if (!array_key_exists('quantity', $entry)) {
+                    throw new InvalidArgumentException(
+                        "option {$optionId} requires a quantity"
+                    );
+                }
+                $quantity = (int) $entry['quantity'];
                 if ($quantity < 0) {
                     throw new InvalidArgumentException("invalid quantity for option: {$optionId}");
                 }
@@ -215,7 +243,12 @@ final class QuoteCalculator
                     'amount' => (float) $amount,
                 ];
             } elseif ((string) ($meta['choice_type'] ?? '') === 'multiple') {
-                $choiceId = (int) ($entry['choice_id'] ?? 0);
+                if (!array_key_exists('choice_id', $entry)) {
+                    throw new InvalidArgumentException(
+                        "option {$optionId} requires a choice_id"
+                    );
+                }
+                $choiceId = (int) $entry['choice_id'];
                 if (!$this->choiceBelongsToOption($meta, $choiceId)) {
                     throw new InvalidArgumentException("unknown choice {$choiceId} for option: {$optionId}");
                 }
@@ -227,8 +260,15 @@ final class QuoteCalculator
                     'amount' => (float) $amount,
                 ];
             } else {
-                // Presence-type options (choice_type 'single'): charged once.
-                $quantity = (int) ($entry['quantity'] ?? 0);
+                // Presence-type options (choice_type 'single'): charged once,
+                // expressed as quantity 1; a choice_id payload is a client
+                // error, not a silent omission.
+                if (!array_key_exists('quantity', $entry)) {
+                    throw new InvalidArgumentException(
+                        "option {$optionId} requires a quantity"
+                    );
+                }
+                $quantity = (int) $entry['quantity'];
                 if ($quantity < 1) {
                     continue;
                 }

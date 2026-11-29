@@ -94,17 +94,30 @@ final class RequestValidator
      *   {option_id, quantity}          quantity-type options
      *   {option_id, choice_id}         single/multiple-choice options
      *
+     * Exactly one of quantity/choice_id per entry; each option at most once
+     * (HBook prices each option once — duplicates would double-charge).
+     *
      * @param list<array<string, mixed>> $options
      * @return list<string>
      */
     public function validateOptions(array $options): array
     {
         $errors = [];
+        $seen = [];
         foreach ($options as $option) {
             if (!is_array($option) || !isset($option['option_id']) || !is_int($option['option_id'])) {
                 $errors[] = self::MALFORMED_OPTION;
                 continue;
             }
+            if ($option['option_id'] < 1) {
+                $errors[] = self::MALFORMED_OPTION;
+                continue;
+            }
+            if (isset($seen[$option['option_id']])) {
+                $errors[] = self::MALFORMED_OPTION;
+                continue;
+            }
+            $seen[$option['option_id']] = true;
             $hasQuantity = isset($option['quantity']);
             $hasChoice = isset($option['choice_id']);
             if ($hasQuantity === $hasChoice) {

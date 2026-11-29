@@ -137,6 +137,23 @@ final class RequestValidatorTest extends TestCase
         $this->assertContains(RequestValidator::INVALID_OPTION_QUANTITY, $errors);
     }
 
+    public function testOptionIdMustBePositive(): void
+    {
+        $errors = self::validator()->validateOptions([
+            ['option_id' => 0, 'quantity' => 1],
+        ]);
+        $this->assertContains(RequestValidator::MALFORMED_OPTION, $errors);
+    }
+
+    public function testDuplicateOptionEntriesRejected(): void
+    {
+        $errors = self::validator()->validateOptions([
+            ['option_id' => 5, 'quantity' => 1],
+            ['option_id' => 5, 'quantity' => 2],
+        ]);
+        $this->assertContains(RequestValidator::MALFORMED_OPTION, $errors);
+    }
+
     public function testValidQuantityOption(): void
     {
         $errors = self::validator()->validateOptions([

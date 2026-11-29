@@ -41,6 +41,7 @@ final class HBookBridge implements HBookGateway
         if (!class_exists('HbResaCoupon')) {
             $this->requireHBookFile('utils/resa-coupon.php');
         }
+        $this->assertVersion();
         $required = [
             ['HbDataBaseActions', 'get_available_accom_per_people_dates'],
             ['HbDataBaseActions', 'get_accom_per_occupancy_type_sensitive'],
@@ -49,6 +50,10 @@ final class HBookBridge implements HBookGateway
             ['HbDataBaseActions', 'get_options_with_choices'],
             ['HbDataBaseActions', 'get_extras_fees_percentages'],
             ['HbDataBaseActions', 'get_fees'],
+            ['HbDataBaseActions', 'get_season'],
+            ['HbDataBaseActions', 'get_all_accom_ids'],
+            ['HbDataBaseActions', 'get_coupon_ids_by_code'],
+            ['HbDataBaseActions', 'get_coupon_info'],
             ['HbUtils', 'calculate_options_price'],
             ['HbUtils', 'calculate_fees_extras_values'],
             ['HbUtils', 'get_global_discount'],
@@ -60,6 +65,28 @@ final class HBookBridge implements HBookGateway
             if (!method_exists($class, $method)) {
                 throw new RuntimeException("HBook API drift: {$class}::{$method} missing");
             }
+        }
+    }
+
+    /**
+     * Exact version check (brief v2 §14): method-shape checks alone cannot
+     * detect changed semantics in a newer HBook release.
+     */
+    private function assertVersion(): void
+    {
+        $file = \WP_PLUGIN_DIR . '/hbook/hbook.php';
+        if (!is_file($file)) {
+            throw new RuntimeException('HBook plugin file not found');
+        }
+        $header = (string) file_get_contents($file);
+        if (!preg_match('/^\s*\*?\s*Version:\s*([0-9.]+)\s*$/m', $header, $match)) {
+            throw new RuntimeException('HBook version could not be determined');
+        }
+        if ($match[1] !== self::TESTED_VERSION) {
+            throw new RuntimeException(
+                "HBook version drift: expected " . self::TESTED_VERSION
+                . ", found {$match[1]}"
+            );
         }
     }
 
@@ -280,7 +307,10 @@ final class HBookBridge implements HBookGateway
         return [
             'id' => (int) $post->ID,
             'title' => \get_the_title($post),
-            'content' => \apply_filters('the_content', $post->post_content),
+            // Never run the_content here: its filter chain executes
+            // shortcodes, oEmbeds and third-party filters — information-leak
+            // and performance hazards inside a machine-facing response.
+            'content' => \wp_kses_post($post->post_content),
             'occupancy' => (int) \get_post_meta($accomId, 'accom_occupancy', true),
             'max_occupancy' => (int) \get_post_meta($accomId, 'accom_max_occupancy', true),
             'max_adults' => (int) \get_post_meta($accomId, 'accom_max_adults', true),

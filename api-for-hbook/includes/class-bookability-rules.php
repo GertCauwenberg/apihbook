@@ -30,7 +30,7 @@ final class BookabilityRules
     /** @var callable(string): (int|string|false) */
     private $seasonResolver;
 
-    private DateTimeInterface $today;
+    private DateTimeImmutable $today;
 
     /**
      * @param callable(string): (int|string|false) $seasonResolver
@@ -38,7 +38,9 @@ final class BookabilityRules
     public function __construct(callable $seasonResolver, ?DateTimeInterface $today = null)
     {
         $this->seasonResolver = $seasonResolver;
-        $this->today = $today ?? new DateTimeImmutable('now');
+        $this->today = $today instanceof DateTimeImmutable
+            ? $today
+            : new DateTimeImmutable($today ? $today->format('Y-m-d H:i:s') : 'now');
     }
 
     /**

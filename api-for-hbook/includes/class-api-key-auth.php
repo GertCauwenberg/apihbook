@@ -25,9 +25,16 @@ final class ApiKeyAuth
      * Create a key for the given scopes; returns the plaintext key once.
      *
      * @param list<string> $scopes
+     * @throws \InvalidArgumentException on unknown scope
      */
     public function createKey(array $scopes = [self::SCOPE_READ]): string
     {
+        $validScopes = [self::SCOPE_READ, self::SCOPE_QUOTE, self::SCOPE_BOOK];
+        foreach ($scopes as $scope) {
+            if (!in_array($scope, $validScopes, true)) {
+                throw new \InvalidArgumentException("unknown scope: {$scope}");
+            }
+        }
         $plaintext = 'hai_' . bin2hex(random_bytes(24));
         $keys = $this->loadKeys();
         $keys[] = [

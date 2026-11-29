@@ -51,6 +51,8 @@ final class FixtureMatrix
             'fee_final' => self::feeFinal(),
             'charge_per_day' => self::chargePerDay(),
             'rounding_no_decimals' => self::rounding(),
+            'rounding_huf_with_decimals' => self::roundingHufWithDecimals(),
+            'fixed_coupon_discount_final_fee' => self::couponDiscountFinalFee(),
             'deposit_percentage' => self::deposit(),
             'security_bond' => self::securityBond(),
         ];
@@ -510,6 +512,43 @@ final class FixtureMatrix
         $spec['rates'] = [['type' => 'accom', 'amount' => 99.6, 'nights' => 1]];
         $spec['stays'] = [
             ['check_in' => '2027-04-05', 'check_out' => '2027-04-08', 'adults' => 2, 'children' => 0],
+        ];
+        return $spec;
+    }
+
+    /**
+     * HUF with decimals precision: HBook's create path rounds the final
+     * price/deposit to integers (hb_create_resa:478-485) even though
+     * HbUtils::round_price keeps two decimals — the blind spot behind
+     * review finding C2. The quote must match the create path.
+     */
+    private static function roundingHufWithDecimals(): array
+    {
+        $spec = self::flatRate();
+        $spec['options']['hb_currency'] = 'HUF';
+        $spec['options']['hb_price_precision'] = 'decimals';
+        $spec['rates'] = [['type' => 'accom', 'amount' => 99.6, 'nights' => 1]];
+        $spec['stays'] = [
+            ['check_in' => '2027-04-05', 'check_out' => '2027-04-08', 'adults' => 2, 'children' => 0],
+        ];
+        return $spec;
+    }
+
+    /**
+     * Fixed coupon + global discount exceeding the base, plus a
+     * global-percentage final fee: exercises the pre-fee floor on the fee
+     * base (review finding I7).
+     */
+    private static function couponDiscountFinalFee(): array
+    {
+        $spec = self::flatRate();
+        $spec['coupons'] = [['code' => 'BIG500', 'amount' => 500, 'amount_type' => 'fixed']];
+        $spec['discounts'] = [['apply_to_type' => 'global', 'amount' => 40, 'amount_type' => 'fixed']];
+        $spec['fees'] = [
+            ['name' => 'PercentFee', 'amount' => 10, 'apply_to_type' => 'global-percentage', 'include_in_price' => 0],
+        ];
+        $spec['stays'] = [
+            ['check_in' => '2027-04-05', 'check_out' => '2027-04-08', 'adults' => 2, 'children' => 0, 'coupon_code' => 'BIG500'],
         ];
         return $spec;
     }

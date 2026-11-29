@@ -21,14 +21,17 @@ if (!defined('ABSPATH')) {
 
 require_once __DIR__ . '/includes/autoload.php';
 
-add_action('rest_api_init', static function (): void {
+/**
+ * Run the HBook compatibility check early so the failure reason can be
+ * surfaced on wp-admin screens (admin_notices never fires during REST
+ * requests, so the check must not live inside rest_api_init).
+ */
+add_action('plugins_loaded', static function (): void {
     $bridge = new \HBookAiApi\HBookBridge();
-
-    // Fail safe on missing/mismatched HBook (brief v2 §14): register nothing
-    // rather than fataling mid-request. The admin notice surfaces the reason.
     try {
         $bridge->assertCompatible();
     } catch (\RuntimeException $error) {
+        // Fail safe: register no REST routes (brief v2 §14); tell the admin.
         add_action('admin_notices', static function () use ($error): void {
             echo '<div class="notice notice-error"><p>HBook AI API disabled: '
                 . esc_html($error->getMessage())
@@ -37,8 +40,10 @@ add_action('rest_api_init', static function (): void {
         return;
     }
 
-    $controller = new \HBookAiApi\RestController($bridge, new \HBookAiApi\ApiKeyAuth());
-    $controller->registerRoutes();
+    add_action('rest_api_init', static function () use ($bridge): void {
+        $controller = new \HBookAiApi\RestController($bridge, new \HBookAiApi\ApiKeyAuth());
+        $controller->registerRoutes();
+    });
 });
 
 // CLI helper for issuing read keys: `wp hbook-ai-key create`.
@@ -63,7 +68,11 @@ if (defined('WP_CLI') && WP_CLI) {
         {
             $auth = new \HBookAiApi\ApiKeyAuth();
             $scope = $assoc['scope'] ?? \HBookAiApi\ApiKeyAuth::SCOPE_READ;
-            \WP_CLI::line($auth->createKey([$scope]));
+            try {
+                \WP_CLI::line($auth->createKey([$scope]));
+            } catch (\InvalidArgumentException $error) {
+                \WP_CLI::error($error->getMessage());
+            }
         }
     });
 }

@@ -30,12 +30,18 @@ final class StubGateway implements HBookGateway
     public array $globalDiscount = ['amount' => 0.0, 'breakdown' => []];
     public ?array $coupon = null;
     public float $depositValue = 0.0;
-    public bool $integerRounding = false;
+    /** Mirrors hb_price_precision == 'no_decimals' (HbUtils::round_price). */
+    public bool $noDecimalPrecision = false;
+    /** Mirrors a HUF/JPY/TWD currency (hb_create_resa final rounding). */
+    public bool $integerCurrency = false;
     public bool $chargePerDay = false;
     public string $currency = 'USD';
     public array $securityBond = ['amount' => 0.0, 'in_deposit' => false, 'online_payment' => false];
     public array $calls = [];
     public ?int $lastOptionsNbNights = null;
+    /** @var array<string, float>|null last prices state seen by a fee call */
+    public ?array $lastFeePrices = null;
+    public ?float $lastDepositInput = null;
 
     public function getAccomPrice(int $accomId, string $checkIn, string $checkOut, int $adults, int $children): array
     {
@@ -76,6 +82,7 @@ final class StubGateway implements HBookGateway
     public function calculateFeesExtrasValues(array $resaInfo, array $prices, array $fee): array
     {
         $this->calls[] = __FUNCTION__;
+        $this->lastFeePrices = $prices;
         return ['price' => (float) $fee['stub_price']];
     }
 
@@ -94,17 +101,25 @@ final class StubGateway implements HBookGateway
     public function deposit(string $checkIn, string $checkOut, float $total): float
     {
         $this->calls[] = __FUNCTION__;
+        $this->lastDepositInput = $total;
         return $this->depositValue;
     }
 
+    /**
+     * Mirrors HbUtils::round_price: only hb_price_precision controls it.
+     */
     public function roundPrice(float $price): float
     {
-        return $this->integerRounding ? round($price) : round($price, 2);
+        return $this->noDecimalPrecision ? round($price) : round($price, 2);
     }
 
+    /**
+     * Mirrors hb_create_resa:478-485: integer rounding also applies to
+     * HUF/JPY/TWD currencies even with decimal precision.
+     */
     public function usesIntegerRounding(): bool
     {
-        return $this->integerRounding;
+        return $this->integerCurrency || $this->noDecimalPrecision;
     }
 
     public function chargePerDay(): bool
@@ -190,6 +205,66 @@ final class QuoteCalculatorTest extends TestCase
         $gw = new StubGateway();
         $gw->optionsWithChoices = [];
         $req = self::request(['options' => [['option_id' => 99, 'quantity' => 1]]]);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->calculator($gw)->quote($req);
+    }
+
+    public function testQuantityOptionWithChoicePayloadRejected(): void
+    {
+        // Payload kind must match the option type; a mismatch is a client
+        // error, not a silent zero-price omission.
+        $gw = new StubGateway();
+        $gw->optionsWithChoices = [
+            ['id' => 5, 'name' => 'Breakfast', 'apply_to_type' => 'quantity', 'choice_type' => 'single', 'choices' => []],
+        ];
+        $gw->optionsPriceMap = ['option_5' => 10.0];
+        $req = self::request(['options' => [['option_id' => 5, 'choice_id' => 3]]]);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->calculator($gw)->quote($req);
+    }
+
+    public function testChoiceOptionWithQuantityPayloadRejected(): void
+    {
+        $gw = new StubGateway();
+        $gw->optionsWithChoices = [
+            [
+                'id' => 7,
+                'name' => 'Pickup',
+                'apply_to_type' => 'per-accom',
+                'choice_type' => 'multiple',
+                'choices' => [['id' => 3, 'name' => 'Airport', 'amount' => 30.0]],
+            ],
+        ];
+        $gw->optionsPriceMap = ['option_choice_3' => 30.0];
+        $req = self::request(['options' => [['option_id' => 7, 'quantity' => 1]]]);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->calculator($gw)->quote($req);
+    }
+
+    public function testPresenceOptionWithChoicePayloadRejected(): void
+    {
+        $gw = new StubGateway();
+        $gw->optionsWithChoices = [
+            ['id' => 9, 'name' => 'Crib', 'apply_to_type' => 'per-accom', 'choice_type' => 'single', 'choices' => []],
+        ];
+        $gw->optionsPriceMap = ['option_9' => 15.0];
+        $req = self::request(['options' => [['option_id' => 9, 'choice_id' => 1]]]);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->calculator($gw)->quote($req);
+    }
+
+    public function testDuplicateOptionEntriesRejected(): void
+    {
+        // HBook prices each option once; duplicate entries would double-charge.
+        $gw = new StubGateway();
+        $gw->optionsWithChoices = [
+            ['id' => 5, 'name' => 'Breakfast', 'apply_to_type' => 'quantity', 'choice_type' => 'single', 'choices' => []],
+        ];
+        $gw->optionsPriceMap = ['option_5' => 10.0];
+        $req = self::request(['options' => [
+            ['option_id' => 5, 'quantity' => 1],
+            ['option_id' => 5, 'quantity' => 1],
+        ]]);
         $this->expectException(\InvalidArgumentException::class);
         $this->calculator($gw)->quote($req);
     }
@@ -288,10 +363,58 @@ final class QuoteCalculatorTest extends TestCase
     public function testIntegerRoundingForNoDecimalCurrencies(): void
     {
         $gw = new StubGateway();
-        $gw->integerRounding = true;
+        $gw->noDecimalPrecision = true;
         $gw->accomPrice = ['success' => true, 'prices' => ['accom' => 99.6, 'accom_total' => 99.6, 'discount' => []]];
         $quote = $this->calculator($gw)->quote(self::request());
         $this->assertSame(100.0, $quote['total']);
+    }
+
+    public function testIntegerCurrencyRoundingAppliesEvenWithDecimals(): void
+    {
+        // hb_create_resa:478-485 rounds HUF/JPY/TWD to integers even when
+        // hb_price_precision keeps decimals (HbUtils::round_price would NOT).
+        $gw = new StubGateway();
+        $gw->integerCurrency = true;
+        $gw->noDecimalPrecision = false;
+        $gw->accomPrice = ['success' => true, 'prices' => ['accom' => 99.6, 'accom_total' => 99.6, 'discount' => []]];
+        $gw->depositValue = 29.4;
+        $quote = $this->calculator($gw)->quote(self::request());
+        $this->assertSame(100.0, $quote['total']);
+        $this->assertSame(29.0, $quote['deposit']);
+    }
+
+    public function testDecimalCurrencyKeepsTwoDecimals(): void
+    {
+        $gw = new StubGateway();
+        $gw->accomPrice = ['success' => true, 'prices' => ['accom' => 99.666, 'accom_total' => 99.666, 'discount' => []]];
+        $quote = $this->calculator($gw)->quote(self::request());
+        $this->assertSame(99.67, $quote['total']);
+    }
+
+    public function testDepositReceivesFlooredUnroundedTotal(): void
+    {
+        // hb_create_resa computes deposit on the floored total before the
+        // final rounding (docs/phase-0/05 §5.3 step 7-8).
+        $gw = new StubGateway();
+        $gw->integerCurrency = true;
+        $gw->accomPrice = ['success' => true, 'prices' => ['accom' => 99.6, 'accom_total' => 99.6, 'discount' => []]];
+        $gw->depositValue = 30.0;
+        $this->calculator($gw)->quote(self::request());
+        $this->assertSame(99.6, $gw->lastDepositInput);
+    }
+
+    public function testFeeBaseIsFlooredBeforeFeeComputation(): void
+    {
+        // When coupon + discount exceed the base, HBook floors prices['total']
+        // at 0 before the fee loop (front-end-ajax-actions.php:408-410).
+        $gw = new StubGateway();
+        $gw->coupon = ['id' => 1, 'code' => 'BIG', 'amount' => 500, 'amount_type' => 'fixed'];
+        $gw->globalDiscount = ['amount' => 40.0, 'breakdown' => []];
+        $gw->fees = [
+            ['id' => 1, 'name' => 'PercentFee', 'include_in_price' => 0, 'apply_to_type' => 'global-percentage', 'stub_price' => 0.0],
+        ];
+        $this->calculator($gw)->quote(self::request(['coupon_code' => 'BIG']));
+        $this->assertSame(0.0, $gw->lastFeePrices['total']);
     }
 
     public function testChargePerDayAddsANightToOptionsPricing(): void
