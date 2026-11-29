@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "hbook_version": "2.2.1",
+    "source_archive": "hbook.zip",
+    "description": "Machine-readable $_POST field map for the guest path of hb_create_resa(). Companion to docs/phase-0/02-post-field-map.md. Verified by tools/check_field_map.py.",
+    "note": "Read-only reference to copyrighted third-party source. Do not copy HBook code into this project."
+  },
+  "functions": {
+    "hb_create_resa": {
+      "file": "hbook/front-end/front-end-ajax-actions.php",
+      "class": "HbFrontEndAjaxActions",
+      "fields": [
+        { "key": "hb-details-check-in", "kind": "literal", "isset_guarded": true, "path": "guest", "note": "Must be exactly 10 chars; else bare die with empty body (line ~87)" },
+        { "key": "hb-details-is-admin", "kind": "literal", "isset_guarded": false, "path": "guest", "note": "Adapter hardcodes 'no'; never forward client value" },
+        { "key": "hb-details-accom-ids", "kind": "literal", "isset_guarded": false, "path": "guest", "note": "Dash-separated ints; v1: exactly one" },
+        { "key": "hb-details-check-out", "kind": "literal", "isset_guarded": false, "path": "guest" },
+        { "key": "hb-details-adults", "kind": "literal", "isset_guarded": false, "path": "guest", "note": "Dash-separated ints, parallel to accom-ids" },
+        { "key": "hb-details-children", "kind": "literal", "isset_guarded": false, "path": "guest" },
+        { "key": "hb-select-accom-num-accom-{accom_id}-multi-accom-{n}", "kind": "dynamic", "isset_guarded": false, "path": "guest", "note": "Read only when hb_select_accom_num option is 'yes' (or admin); intval" },
+        { "key": "hb-payment-flag", "kind": "literal", "isset_guarded": false, "path": "guest", "note": "Adapter hardcodes 'no' (v1 offline only)" },
+        { "key": "hb-option-{id}-multi-accom-{n}", "kind": "dynamic", "isset_guarded": true, "path": "guest", "note": "Quantity (intval) or choice id per option type" },
+        { "key": "hb-option-{id}-multi-accom-global", "kind": "dynamic", "isset_guarded": true, "path": "guest", "note": "Booking-level options in multi-accom bookings" },
+        { "key": "hb-pre-validated-coupon-id", "kind": "literal", "isset_guarded": true, "path": "guest", "note": "Server-issued id from hb_verify_coupon, not the code" },
+        { "key": "hb-details-booking-form-num", "kind": "literal", "isset_guarded": false, "path": "guest", "note": "See docs/phase-0/06-booking-form-num.md" },
+        { "key": "hb-payment-type", "kind": "literal", "isset_guarded": false, "path": "guest", "note": "store_credit_card|deposit|full|else offline; option-gated" },
+        { "key": "hb-gateway-custom-info", "kind": "literal", "isset_guarded": true, "path": "guest", "note": "Unset before create_resa; offline path unaffected" },
+        { "key": "hb-payment-gateway", "kind": "literal", "isset_guarded": false, "path": "guest", "note": "Only read when hb-payment-flag == 'yes'" },
+        { "key": "hb_email", "kind": "literal", "isset_guarded": true, "path": "guest", "note": "Customer upsert key" },
+        { "key": "hb_nonce_details_form", "kind": "literal", "isset_guarded": true, "path": "admin", "note": "Admin branch only" },
+        { "key": "hb-admin-customer-type", "kind": "literal", "isset_guarded": false, "path": "admin", "note": "Short-circuit guarded by $is_admin" },
+        { "key": "hb-customer-id", "kind": "literal", "isset_guarded": true, "path": "admin" },
+        { "key": "hb-global-discount-amount", "kind": "literal", "isset_guarded": false, "path": "admin", "note": "Manual admin discount" },
+        { "key": "hb-global-discount-amount-type", "kind": "literal", "isset_guarded": false, "path": "admin" },
+        { "key": "hb-new-resa-status", "kind": "literal", "isset_guarded": false, "path": "admin" },
+        { "key": "hb-admin-comment", "kind": "literal", "isset_guarded": false, "path": "admin" },
+        { "key": "hb-resa-admin-lang", "kind": "literal", "isset_guarded": false, "path": "admin" }
+      ]
+    },
+    "get_posted_customer_info": {
+      "file": "hbook/utils/utils.php",
+      "class": "HbUtils",
+      "fields": [
+        { "key": "hb_{field_id}", "kind": "dynamic", "isset_guarded": false, "path": "guest", "note": "Scalar customer form fields; keys from get_customer_form_fields()" },
+        { "key": "hb_{field_id}", "kind": "dynamic", "isset_guarded": true, "path": "guest", "note": "Checkbox customer form fields (array)" },
+        { "key": "hb_country_iso", "kind": "literal", "isset_guarded": true, "path": "guest" },
+        { "key": "hb_usa_state_iso", "kind": "literal", "isset_guarded": true, "path": "guest", "note": "Only when country_iso == 'US'" },
+        { "key": "hb_canada_province_iso", "kind": "literal", "isset_guarded": true, "path": "guest", "note": "Only when country_iso == 'CA'" }
+      ]
+    },
+    "get_posted_additional_booking_info": {
+      "file": "hbook/utils/utils.php",
+      "class": "HbUtils",
+      "fields": [
+        { "key": "hb_{field_id}", "kind": "dynamic", "isset_guarded": true, "path": "guest", "note": "Additional booking info fields" }
+      ]
+    }
+  }
+}
