@@ -522,6 +522,11 @@ final class ReservationService
         $presented = ReservationPresenter::present($row, $guest->guestData());
         $token = $this->tokens->issue($resaId, (string) $presented['reference']);
         $this->quotes->consume((string) $quote['quote_id']);
+        if ($origin === 'recovered') {
+            $this->audit->record('outcome_recovered', $correlationId, $clientId, $resaId, $idempotencyKey, [
+                'quote_id' => $quote['quote_id'],
+            ]);
+        }
 
         // Post-create drift edge (brief v2 §8.4): HBook's authoritative
         // totals differ from the approved quote (config changed mid-request).
@@ -632,9 +637,6 @@ final class ReservationService
         if ($row === null) {
             return null;
         }
-        $this->audit->record('outcome_recovered', $correlationId, $clientId, (int) $row['id'], $idempotencyKey, [
-            'quote_id' => $quote['quote_id'],
-        ]);
         return $this->finalizeCreated($row, $quote, $guest, $clientId, $idempotencyKey, $correlationId, 'recovered');
     }
 
@@ -717,8 +719,9 @@ final class ReservationService
 
     private function acquireLock(string $lockKey): bool
     {
+        $timeout = max(1, (int) \apply_filters('hbook_ai_lock_timeout', self::LOCK_TIMEOUT));
         $db = $this->db();
-        $result = $db->get_var($db->prepare('SELECT GET_LOCK(%s, %d)', $lockKey, self::LOCK_TIMEOUT));
+        $result = $db->get_var($db->prepare('SELECT GET_LOCK(%s, %d)', $lockKey, $timeout));
         return (int) $result === 1;
     }
 

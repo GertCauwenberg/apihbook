@@ -265,7 +265,8 @@ final class BookingController
         } catch (BookingException $error) {
             $payload = $error->payload();
             $details = array_values((array) ($payload['details'] ?? []));
-            unset($payload['details']);
+            // The envelope carries code/message once; drop payload duplicates.
+            unset($payload['details'], $payload['code'], $payload['message']);
             return new WP_Error($error->errorCode(), $error->getMessage(), array_merge(
                 ['status' => $error->httpStatus(), 'details' => $details],
                 $payload
