@@ -60,6 +60,7 @@ final class RestController
                 'methods' => 'GET',
                 'callback' => [$this, 'listAccommodations'],
                 'permission_callback' => [$this, 'requireRead'],
+                'args' => self::paginationArgs(),
             ],
         ]);
         \register_rest_route(self::NAMESPACE_V1, '/accommodations/(?P<id>\d+)', [
@@ -67,6 +68,13 @@ final class RestController
                 'methods' => 'GET',
                 'callback' => [$this, 'getAccommodation'],
                 'permission_callback' => [$this, 'requireRead'],
+                'args' => [
+                    'id' => [
+                        'description' => 'Accommodation type id (WordPress post id).',
+                        'type' => 'integer',
+                        'minimum' => 1,
+                    ],
+                ],
             ],
         ]);
         \register_rest_route(self::NAMESPACE_V1, '/availability', [
@@ -74,6 +82,7 @@ final class RestController
                 'methods' => 'POST',
                 'callback' => [$this, 'checkAvailability'],
                 'permission_callback' => [$this, 'requireRead'],
+                'args' => self::stayArgs(),
             ],
         ]);
         \register_rest_route(self::NAMESPACE_V1, '/price', [
@@ -81,6 +90,7 @@ final class RestController
                 'methods' => 'POST',
                 'callback' => [$this, 'calculatePrice'],
                 'permission_callback' => [$this, 'requireRead'],
+                'args' => self::priceArgs(),
             ],
         ]);
         \register_rest_route(self::NAMESPACE_V1, '/coupons/validate', [
@@ -88,8 +98,146 @@ final class RestController
                 'methods' => 'POST',
                 'callback' => [$this, 'validateCoupon'],
                 'permission_callback' => [$this, 'requireRead'],
+                'args' => self::couponArgs(),
             ],
         ]);
+    }
+
+    // ------------------------------------------------------------------
+    // Argument schemas (documentation-only; see BookingController for the
+    // rationale — validation stays in RequestValidator for stable codes)
+    // ------------------------------------------------------------------
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function paginationArgs(): array
+    {
+        return [
+            'page' => [
+                'description' => 'Page number (default 1).',
+                'type' => 'integer',
+                'minimum' => 1,
+                'default' => 1,
+            ],
+            'per_page' => [
+                'description' => 'Items per page (default 20, max 100).',
+                'type' => 'integer',
+                'minimum' => 1,
+                'maximum' => 100,
+                'default' => 20,
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function stayArgs(): array
+    {
+        return [
+            'check_in' => [
+                'description' => 'Arrival date, YYYY-MM-DD (site-local, not in the past). Required.',
+                'type' => 'string',
+                'format' => 'date',
+            ],
+            'check_out' => [
+                'description' => 'Departure date, YYYY-MM-DD (after check_in). Required.',
+                'type' => 'string',
+                'format' => 'date',
+            ],
+            'adults' => [
+                'description' => 'Number of adults (>= 1). Required.',
+                'type' => 'integer',
+                'minimum' => 1,
+            ],
+            'children' => [
+                'description' => 'Number of children (>= 0). Required.',
+                'type' => 'integer',
+                'minimum' => 0,
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function priceArgs(): array
+    {
+        return [
+            'accommodation_id' => [
+                'description' => 'Accommodation type id (see GET /accommodations). Required.',
+                'type' => 'integer',
+                'minimum' => 1,
+            ],
+            'check_in' => [
+                'description' => 'Arrival date, YYYY-MM-DD (site-local, not in the past). Required.',
+                'type' => 'string',
+                'format' => 'date',
+            ],
+            'check_out' => [
+                'description' => 'Departure date, YYYY-MM-DD (after check_in). Required.',
+                'type' => 'string',
+                'format' => 'date',
+            ],
+            'adults' => [
+                'description' => 'Number of adults (>= 1). Required.',
+                'type' => 'integer',
+                'minimum' => 1,
+            ],
+            'children' => [
+                'description' => 'Number of children (>= 0). Required.',
+                'type' => 'integer',
+                'minimum' => 0,
+            ],
+            'options' => [
+                'description' => 'Optional extras: one entry per option as {option_id, quantity} '
+                    . 'or {option_id, choice_id}; each option at most once.',
+                'type' => 'array',
+                'items' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'option_id' => ['type' => 'integer', 'minimum' => 1],
+                        'quantity' => ['type' => 'integer', 'minimum' => 0],
+                        'choice_id' => ['type' => 'integer', 'minimum' => 1],
+                    ],
+                ],
+            ],
+            'coupon_code' => [
+                'description' => 'Optional coupon code (see POST /coupons/validate).',
+                'type' => 'string',
+                'maxLength' => 64,
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function couponArgs(): array
+    {
+        return [
+            'coupon_code' => [
+                'description' => 'Coupon code to validate. Required.',
+                'type' => 'string',
+                'maxLength' => 64,
+            ],
+            'accommodation_id' => [
+                'description' => 'Accommodation type id the stay would be booked for. Required.',
+                'type' => 'integer',
+                'minimum' => 1,
+            ],
+            'check_in' => [
+                'description' => 'Arrival date, YYYY-MM-DD. Required.',
+                'type' => 'string',
+                'format' => 'date',
+            ],
+            'check_out' => [
+                'description' => 'Departure date, YYYY-MM-DD. Required.',
+                'type' => 'string',
+                'format' => 'date',
+            ],
+        ];
     }
 
     // ------------------------------------------------------------------

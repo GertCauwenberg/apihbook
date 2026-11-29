@@ -48,6 +48,7 @@ final class BookingController
                 'methods' => 'POST',
                 'callback' => [$this, 'createQuote'],
                 'permission_callback' => fn (WP_REST_Request $r) => $this->guard->authorize($r, ApiKeyAuth::SCOPE_QUOTE),
+                'args' => self::quoteArgs(),
             ],
         ]);
         \register_rest_route(RestController::NAMESPACE_V1, '/quotes/(?P<id>qt_[0-9a-f]{32})', [
@@ -55,6 +56,7 @@ final class BookingController
                 'methods' => 'GET',
                 'callback' => [$this, 'getQuote'],
                 'permission_callback' => fn (WP_REST_Request $r) => $this->guard->authorize($r, ApiKeyAuth::SCOPE_QUOTE),
+                'args' => self::quoteIdArgs(),
             ],
         ]);
         \register_rest_route(RestController::NAMESPACE_V1, '/reservations', [
@@ -62,6 +64,7 @@ final class BookingController
                 'methods' => 'POST',
                 'callback' => [$this, 'createReservation'],
                 'permission_callback' => fn (WP_REST_Request $r) => $this->guard->authorize($r, ApiKeyAuth::SCOPE_BOOK),
+                'args' => self::reservationArgs(),
             ],
         ]);
         \register_rest_route(RestController::NAMESPACE_V1, '/reservations/(?P<reference>[A-Za-z0-9]{4,16})', [
@@ -69,6 +72,7 @@ final class BookingController
                 'methods' => 'GET',
                 'callback' => [$this, 'getReservation'],
                 'permission_callback' => fn (WP_REST_Request $r) => $this->guard->authorize($r, ApiKeyAuth::SCOPE_READ),
+                'args' => self::referenceArgs(),
             ],
         ]);
         \register_rest_route(RestController::NAMESPACE_V1, '/customer-fields', [
@@ -76,8 +80,153 @@ final class BookingController
                 'methods' => 'GET',
                 'callback' => [$this, 'customerFields'],
                 'permission_callback' => fn (WP_REST_Request $r) => $this->guard->authorize($r, ApiKeyAuth::SCOPE_READ),
+                'args' => [],
             ],
         ]);
+    }
+
+    // ------------------------------------------------------------------
+    // Argument schemas
+    //
+    // Documentation-only (brief v2 §6 decision): they self-document the API
+    // in the REST index / OPTIONS and feed the Phase 3 MCP tool schemas.
+    // Enforcement stays in RequestValidator/GuestDetails/ReservationService
+    // so error responses keep the stable code + details[] envelope — hence
+    // no validate_callback, no sanitize_callback and no required flags
+    // (WP would otherwise reject with generic rest_* codes before ours run).
+    // ------------------------------------------------------------------
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function quoteArgs(): array
+    {
+        return [
+            'accommodation_id' => [
+                'description' => 'Accommodation type id (see GET /accommodations). Required.',
+                'type' => 'integer',
+                'minimum' => 1,
+            ],
+            'check_in' => [
+                'description' => 'Arrival date, YYYY-MM-DD (site-local, not in the past). Required.',
+                'type' => 'string',
+                'format' => 'date',
+            ],
+            'check_out' => [
+                'description' => 'Departure date, YYYY-MM-DD (after check_in). Required.',
+                'type' => 'string',
+                'format' => 'date',
+            ],
+            'adults' => [
+                'description' => 'Number of adults (>= 1). Required.',
+                'type' => 'integer',
+                'minimum' => 1,
+            ],
+            'children' => [
+                'description' => 'Number of children (>= 0). Required.',
+                'type' => 'integer',
+                'minimum' => 0,
+            ],
+            'options' => [
+                'description' => 'Optional extras: one entry per option as {option_id, quantity} '
+                    . 'or {option_id, choice_id}; each option at most once.',
+                'type' => 'array',
+                'items' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'option_id' => ['type' => 'integer', 'minimum' => 1],
+                        'quantity' => ['type' => 'integer', 'minimum' => 0],
+                        'choice_id' => ['type' => 'integer', 'minimum' => 1],
+                    ],
+                ],
+            ],
+            'coupon_code' => [
+                'description' => 'Optional coupon code (see POST /coupons/validate).',
+                'type' => 'string',
+                'maxLength' => 64,
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function quoteIdArgs(): array
+    {
+        return [
+            'id' => [
+                'description' => 'Server-issued quote id (qt_...), bound to the requesting client.',
+                'type' => 'string',
+                'pattern' => '^qt_[0-9a-f]{32}$',
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function reservationArgs(): array
+    {
+        return [
+            'quote_id' => [
+                'description' => 'Approved quote id (qt_...). Required; quotes are single-use and expire.',
+                'type' => 'string',
+                'pattern' => '^qt_[0-9a-f]{32}$',
+            ],
+            'idempotency_key' => [
+                'description' => 'Client-chosen key making retries safe (same key + payload replays the '
+                    . 'recorded response; different payload is a 409). Required.',
+                'type' => 'string',
+                'maxLength' => 128,
+            ],
+            'guest_approved' => [
+                'description' => 'Must be boolean true: the guest explicitly approved the quoted totals. Required.',
+                'type' => 'boolean',
+            ],
+            'guest' => [
+                'description' => 'Guest details. Required; fields are validated against the site\'s configured '
+                    . 'form fields (see GET /customer-fields).',
+                'type' => 'object',
+                'properties' => [
+                    'email' => [
+                        'description' => 'Guest e-mail (customer upsert key). Required.',
+                        'type' => 'string',
+                        'format' => 'email',
+                    ],
+                    'fields' => [
+                        'description' => 'Map of customer field id => value (ids from GET /customer-fields).',
+                        'type' => 'object',
+                    ],
+                    'additional_info' => [
+                        'description' => 'Map of additional-booking-info field id => value.',
+                        'type' => 'object',
+                    ],
+                    'usa_state_iso' => [
+                        'description' => 'US state code; only when the country field value is US.',
+                        'type' => 'string',
+                    ],
+                    'canada_province_iso' => [
+                        'description' => 'Canadian province code; only when the country field value is CA.',
+                        'type' => 'string',
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function referenceArgs(): array
+    {
+        return [
+            'reference' => [
+                'description' => 'Reservation reference (HBook alphanum id). Requires the one-time reservation '
+                    . 'access token in the X-Reservation-Token header; the reference alone is never sufficient.',
+                'type' => 'string',
+                'pattern' => '^[A-Za-z0-9]{4,16}$',
+            ],
+        ];
     }
 
     // ------------------------------------------------------------------
