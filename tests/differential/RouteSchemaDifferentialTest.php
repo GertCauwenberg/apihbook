@@ -43,10 +43,12 @@ final class RouteSchemaDifferentialTest extends TestCase
     public function testEveryEndpointDeclaresItsArguments(): void
     {
         $expected = [
-            '/hbook-ai/v1/availability' => ['check_in', 'check_out', 'adults', 'children'],
+            '/hbook-ai/v1/accommodations' => ['page', 'per_page', 'lang'],
+            '/hbook-ai/v1/accommodations/(?P<id>\d+)' => ['id', 'lang'],
+            '/hbook-ai/v1/availability' => ['check_in', 'check_out', 'adults', 'children', 'lang'],
             '/hbook-ai/v1/price' => ['accommodation_id', 'check_in', 'check_out', 'adults', 'children', 'options', 'coupon_code'],
             '/hbook-ai/v1/coupons/validate' => ['coupon_code', 'accommodation_id', 'check_in', 'check_out'],
-            '/hbook-ai/v1/quotes' => ['accommodation_id', 'check_in', 'check_out', 'adults', 'children', 'options', 'coupon_code'],
+            '/hbook-ai/v1/quotes' => ['accommodation_id', 'check_in', 'check_out', 'adults', 'children', 'options', 'coupon_code', 'lang'],
             '/hbook-ai/v1/quotes/(?P<id>qt_[0-9a-f]{32})' => ['id'],
             '/hbook-ai/v1/reservations' => ['quote_id', 'idempotency_key', 'guest_approved', 'guest'],
             '/hbook-ai/v1/reservations/(?P<reference>[A-Za-z0-9]{4,16})' => ['reference'],
@@ -93,7 +95,7 @@ final class RouteSchemaDifferentialTest extends TestCase
         $this->assertNotEmpty($endpoints);
         $args = (array) $endpoints[0]['args'];
         $this->assertSame(
-            ['accommodation_id', 'check_in', 'check_out', 'adults', 'children', 'options', 'coupon_code'],
+            ['accommodation_id', 'check_in', 'check_out', 'adults', 'children', 'options', 'coupon_code', 'lang'],
             array_keys($args)
         );
         $this->assertSame('integer', $args['accommodation_id']['type']);

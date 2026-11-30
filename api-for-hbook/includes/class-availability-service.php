@@ -29,7 +29,8 @@ final class AvailabilityService
     }
 
     /**
-     * @param array{check_in: string, check_out: string, adults: int, children: int} $search
+     * @param array{check_in: string, check_out: string, adults: int,
+     *        children: int, locale?: string} $search
      * @return array<string, mixed> structured availability result
      */
     public function search(array $search): array
@@ -38,6 +39,7 @@ final class AvailabilityService
         $checkOut = $search['check_out'];
         $adults = $search['adults'];
         $children = $search['children'];
+        $locale = isset($search['locale']) ? (string) $search['locale'] : null;
 
         $evaluator = new BookabilityRules(
             fn (string $date) => $this->bridge->getSeason($date)
@@ -59,13 +61,13 @@ final class AvailabilityService
                 $checkOut
             );
             if (!$bookable) {
-                $results[] = $this->resultRow($accomId, false, 'booking_rule');
+                $results[] = $this->resultRow($accomId, false, 'booking_rule', '', $locale);
                 continue;
             }
             try {
                 $price = $this->bridge->getAccomPrice($accomId, $checkIn, $checkOut, $adults, $children);
             } catch (RuntimeException $error) {
-                $results[] = $this->resultRow($accomId, false, 'unpriceable', $error->getMessage());
+                $results[] = $this->resultRow($accomId, false, 'unpriceable', $error->getMessage(), $locale);
                 continue;
             }
             if (empty($price['success'])) {
@@ -73,11 +75,12 @@ final class AvailabilityService
                     $accomId,
                     false,
                     'unpriceable',
-                    (string) ($price['error'] ?? '')
+                    (string) ($price['error'] ?? ''),
+                    $locale
                 );
                 continue;
             }
-            $row = $this->resultRow($accomId, true);
+            $row = $this->resultRow($accomId, true, '', '', $locale);
             $row['price'] = [
                 'accommodation_subtotal' => (float) $price['prices']['accom_total'],
                 'currency' => $this->bridge->getCurrency(),
@@ -102,9 +105,10 @@ final class AvailabilityService
         int $accomId,
         bool $available,
         string $reason = '',
-        string $message = ''
+        string $message = '',
+        ?string $locale = null
     ): array {
-        $accommodation = $this->bridge->getAccommodation($accomId);
+        $accommodation = $this->bridge->getAccommodation($accomId, $locale);
         return [
             'accommodation_id' => $accomId,
             'title' => $accommodation['title'] ?? '',

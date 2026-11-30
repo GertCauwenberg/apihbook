@@ -468,13 +468,14 @@ final class ReservationService
                 throw new BookingException('quote_consumed', 'This quote has already been used.', 409);
             }
 
+            $locale = (string) ($request['lang'] ?? '');
             $body = AdapterPayload::build($request, $guest, $couponId, $attemptNonce);
             $this->audit->record('booking_attempt', $correlationId, $clientId, 0, $idempotencyKey, [
                 'quote_id' => $quote['quote_id'],
                 'total' => (float) ($quote['snapshot']['total'] ?? 0),
             ]);
 
-            [$raw, $transportError] = $this->adapter->call($body);
+            [$raw, $transportError] = $this->adapter->call($body, $locale);
 
             if ($transportError !== null || trim((string) $raw) === '') {
                 // Unknown outcome: the sub-request may have created the
@@ -502,7 +503,7 @@ final class ReservationService
                 );
             }
 
-            $translated = AdapterResponse::translate($raw, $this->bridge->bookingErrorMap());
+            $translated = AdapterResponse::translate($raw, $this->bridge->bookingErrorMap($locale));
 
             if ($translated['outcome'] === AdapterResponse::OUTCOME_CREATED) {
                 $row = $this->adapter->readBack((int) $translated['resa_id']);
@@ -744,6 +745,9 @@ final class ReservationService
             'children' => (int) $request['children'],
             'options' => array_values((array) ($request['options'] ?? [])),
             'coupon_code' => (string) ($request['coupon_code'] ?? ''),
+            // Booking language (locale): stored on the reservation and used
+            // for its emails; '' = the site default language.
+            'lang' => (string) ($request['lang'] ?? ''),
         ];
     }
 

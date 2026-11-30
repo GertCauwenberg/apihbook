@@ -55,6 +55,9 @@ final class ReservationPresenter
             'amount_to_pay' => (float) ($row['amount_to_pay'] ?? 0),
             'currency' => (string) ($row['currency'] ?? ''),
             'payment_type' => (string) ($row['payment_type'] ?? ''),
+            // Booking language as HBook stored it (locale); its emails select
+            // templates by this value (docs/phase-0/05 §5.1).
+            'language' => (string) ($row['lang'] ?? ''),
             'coupon' => $couponCode === '' ? null : [
                 'code' => $couponCode,
                 'value' => (float) ($row['coupon_value'] ?? 0),

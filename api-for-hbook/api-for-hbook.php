@@ -30,6 +30,23 @@ require_once __DIR__ . '/includes/autoload.php';
 // Loopback ping responder used by the adapter's reachability probe.
 \HBookAiApi\LoopbackAdapter::registerPingHandler();
 
+ \HBookAiApi\LoopbackAdapter::registerPingHandler();
+
+// Sub-request locale (multilingual support): the booking handler hardcodes
+// get_locale() into resa.lang — which selects the language of its emails —
+// and into its localized strings. The loopback body carries the approved
+// booking language in 'hbook-ai-locale'; filtering the locale is the only
+// lever over both. Strictly whitelisted against the active languages.
+add_filter('locale', static function (string $locale): string {
+    $requested = (string) ($_POST['hbook-ai-locale'] ?? $_GET['hbook-ai-locale'] ?? '');
+    if ($requested === '' || !preg_match('/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$/', $requested)) {
+        return $locale;
+    }
+    $resolved = (new \HBookAiApi\HBookBridge())->resolveLocale($requested);
+    return $resolved ?? $locale;
+}, 100); // after Polylang's own locale filter (priority 20)
+
+
 // TTL cleanup for quotes/idempotency/rate windows .
 add_action(\HBookAiApi\Schema::CRON_HOOK, static function (): void {
     \HBookAiApi\Schema::purgeExpired();

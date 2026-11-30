@@ -145,6 +145,12 @@ final class BookingController
                 'type' => 'string',
                 'maxLength' => 64,
             ],
+            'lang' => [
+                'description' => 'Language slug or locale for the booking (stored on the reservation '
+                    . 'and used for its emails; see GET /customer-fields for field labels). '
+                    . 'Default: the site default language.',
+                'type' => 'string',
+            ],
         ];
     }
 
@@ -242,7 +248,7 @@ final class BookingController
             $validator = $this->validator();
             $errors = $validator->validateKnownParams($request->get_params(), [
                 'accommodation_id', 'check_in', 'check_out',
-                'adults', 'children', 'options', 'coupon_code',
+                'adults', 'children', 'options', 'coupon_code', 'lang',
             ]);
             $errors = array_merge($errors, $validator->validateStay(
                 [
@@ -270,6 +276,10 @@ final class BookingController
                 $couponCode = (string) ($rawCoupon ?? '');
                 $errors = array_merge($errors, $validator->validateCouponCode($couponCode));
             }
+            $locale = $this->resolveLang($request);
+            if ($locale instanceof WP_Error) {
+                return $locale;
+            }
             if ($errors) {
                 return $this->validationError($errors);
             }
@@ -282,6 +292,7 @@ final class BookingController
                 'children' => (int) $request->get_param('children'),
                 'options' => array_values((array) $options),
                 'coupon_code' => $couponCode,
+                'lang' => $locale ?? '',
             ]);
             return new WP_REST_Response($result, 201);
         });
@@ -395,6 +406,33 @@ final class BookingController
             ];
         }
         return $schema;
+    }
+
+    /**
+     * Resolve the optional `lang` parameter: shape via RequestValidator,
+     * activity via the site's language list (brief v2 §6 error model).
+     *
+     * @return string|null|WP_Error locale, or an error to return
+     */
+    private function resolveLang(WP_REST_Request $request)
+    {
+        $lang = $request->get_param('lang');
+        if ($lang === null || $lang === '') {
+            return null;
+        }
+        $errors = $this->validator()->validateLanguage($lang);
+        if ($errors) {
+            return $this->validationError($errors);
+        }
+        $locale = $this->bridge->resolveLocale((string) $lang);
+        if ($locale === null) {
+            return new WP_Error(RestController::UNSUPPORTED_LANGUAGE, 'Unsupported language.', [
+                'status' => 400,
+                'details' => [],
+                'allowed' => $this->bridge->languageSlugs(),
+            ]);
+        }
+        return $locale;
     }
 
     private function validator(): RequestValidator

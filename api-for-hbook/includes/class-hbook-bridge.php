@@ -328,20 +328,135 @@ final class HBookBridge implements HBookGateway
      *
      * @return array<string, string>
      */
-    public function bookingErrorMap(): array
+    public function bookingErrorMap(?string $locale = null): array
     {
+        $locale = $locale !== null && $locale !== '' ? $locale : null;
         $map = [];
         // The handler's error strings pass through HbUtils::hb_esc()
-        // (esc_html) before JSON encoding — map against the escaped form.
-        $noLonger = esc_html((string) $this->utils()->get_string('accom_no_longer_available'));
+        // (esc_html) before JSON encoding — map against the escaped form,
+        // built in the SAME locale the loopback sub-request runs in.
+        $noLonger = esc_html((string) $this->utils()->get_string('accom_no_longer_available', (string) ($locale ?? '')));
         if ($noLonger !== '') {
             $map[$noLonger] = 'sold_out';
         }
         // Guest-visible fixed messages from the handler (front-end-ajax-actions).
-        $map[esc_html__('Error. Could not calculate price.', 'hbook-admin')] = 'unpriceable';
-        $map[esc_html__('Error. Could not create customer.', 'hbook-admin')] = 'adapter_error';
-        $map[esc_html__('Error. Could not create reservation.', 'hbook-admin')] = 'adapter_error';
+        $map[esc_html(translate('Error. Could not calculate price.', 'hbook-admin', (string) $locale))] = 'unpriceable';
+        $map[esc_html(translate('Error. Could not create customer.', 'hbook-admin', (string) $locale))] = 'adapter_error';
+        $map[esc_html(translate('Error. Could not create reservation.', 'hbook-admin', (string) $locale))] = 'adapter_error';
         return $map;
+    }
+
+    // ------------------------------------------------------------------
+    // Languages (Phase 2 follow-up: multilingual support)
+    // ------------------------------------------------------------------
+
+    /**
+     * Active languages as {slug, locale, name, default} — Polylang and WPML
+     * shaped identically; a single default entry without a multilingual
+     * plugin. Slugs are the URL-style vocabulary of the `lang` parameter.
+     *
+     * @return list<array{slug: string, locale: string, name: string, default: bool}>
+     */
+    public function getLanguages(): array
+    {
+        if (function_exists('pll_languages_list')) {
+            $slugs = (array) pll_languages_list(['fields' => 'slug']);
+            $locales = (array) pll_languages_list(['fields' => 'locale']);
+            $names = (array) pll_languages_list(['fields' => 'name']);
+            $defaultLocale = (string) pll_default_language('locale');
+            $languages = [];
+            foreach ($slugs as $index => $slug) {
+                $locale = (string) ($locales[$index] ?? '');
+                $languages[] = [
+                    'slug' => (string) $slug,
+                    'locale' => $locale,
+                    'name' => (string) ($names[$index] ?? ''),
+                    'default' => $locale === $defaultLocale,
+                ];
+            }
+            return $languages;
+        }
+        if (function_exists('icl_get_languages')) {
+            $languages = [];
+            foreach ((array) icl_get_languages('skip_missing=0') as $language) {
+                $languages[] = [
+                    'slug' => (string) ($language['language_code'] ?? ''),
+                    'locale' => (string) ($language['default_locale'] ?? ''),
+                    'name' => (string) ($language['native_name'] ?? ''),
+                    'default' => !empty($language['default_locale']) && !empty($language['default_language']),
+                ];
+            }
+            return $languages;
+        }
+        $locale = (string) get_locale();
+        return [[
+            'slug' => strtolower((string) substr($locale, 0, 2)),
+            'locale' => $locale,
+            'name' => $locale,
+            'default' => true,
+        ]];
+    }
+
+    /**
+     * Resolve the `lang` parameter (slug or locale) to a locale, or null
+     * when the language is not active.
+     */
+    public function resolveLocale(string $lang): ?string
+    {
+        return LanguageResolver::normalize($this->getLanguages(), $lang);
+    }
+
+    /**
+     * Active language slugs (the `lang` vocabulary).
+     *
+     * @return list<string>
+     */
+    public function languageSlugs(): array
+    {
+        return array_values(array_map(
+            static fn (array $language): string => (string) $language['slug'],
+            $this->getLanguages()
+        ));
+    }
+
+    /**
+     * Slug for a locale; null/empty resolves to the default language.
+     */
+    public function languageSlug(?string $locale): string
+    {
+        $languages = $this->getLanguages();
+        if ($locale === null || $locale === '') {
+            foreach ($languages as $language) {
+                if (!empty($language['default'])) {
+                    return (string) $language['slug'];
+                }
+            }
+            return (string) ($languages[0]['slug'] ?? '');
+        }
+        return LanguageResolver::slugFor($languages, $locale);
+    }
+
+    /**
+     * URL-style slug of the language a post is written in.
+     */
+    public function languageOf(int $postId): string
+    {
+        $languages = $this->getLanguages();
+        if (function_exists('pll_get_post_language')) {
+            return (string) pll_get_post_language($postId, 'slug');
+        }
+        if (function_exists('wpml_get_language_information')) {
+            $info = wpml_get_language_information(null, $postId);
+            if (is_array($info)) {
+                return (string) ($info['language_code'] ?? '');
+            }
+        }
+        foreach ($languages as $language) {
+            if (!empty($language['default'])) {
+                return (string) $language['slug'];
+            }
+        }
+        return (string) ($languages[0]['slug'] ?? '');
     }
 
     // ------------------------------------------------------------------
@@ -401,21 +516,42 @@ final class HBookBridge implements HBookGateway
     /**
      * Public metadata for one accommodation (GET /accommodations/{id}).
      *
+     * Ids are language-stable: the response keeps the requested (canonical)
+     * id in every language — pricing and booking key off it — while
+     * `title`/`content` are resolved through HBook's own translation helper
+     * for the requested locale. Untranslated text falls back to the given
+     * post with `language_fallback: true`.
+     *
      * @return array<string, mixed>|null
      */
-    public function getAccommodation(int $accomId): ?array
+    public function getAccommodation(int $accomId, ?string $locale = null): ?array
     {
         $post = \get_post($accomId);
         if (!$post || $post->post_type !== 'hb_accommodation' || $post->post_status !== 'publish') {
             return null;
         }
+        $displayPost = $post;
+        $fallback = false;
+        if ($locale !== null && $locale !== '') {
+            $translatedId = (int) $this->utils()->get_translated_post_id_by_locale($accomId, $locale);
+            $translated = $translatedId > 0 ? \get_post($translatedId) : null;
+            if ($translated && $translated->post_type === 'hb_accommodation' && $translated->post_status === 'publish') {
+                $displayPost = $translated;
+            } else {
+                // No translation in the requested language (HBook's helper
+                // returns 0 untranslated — see docs/phase-2 language notes).
+                $fallback = true;
+            }
+        }
         return [
-            'id' => (int) $post->ID,
-            'title' => \get_the_title($post),
+            'id' => $accomId,
+            'title' => \get_the_title($displayPost),
             // Never run the_content here: its filter chain executes
             // shortcodes, oEmbeds and third-party filters — information-leak
             // and performance hazards inside a machine-facing response.
-            'content' => \wp_kses_post($post->post_content),
+            'content' => \wp_kses_post($displayPost->post_content),
+            'language' => $this->languageOf((int) $displayPost->ID),
+            'language_fallback' => $fallback,
             'occupancy' => (int) \get_post_meta($accomId, 'accom_occupancy', true),
             'max_occupancy' => (int) \get_post_meta($accomId, 'accom_max_occupancy', true),
             'max_adults' => (int) \get_post_meta($accomId, 'accom_max_adults', true),

@@ -38,6 +38,7 @@ final class RestController
     public const RULE_VIOLATION = 'rule_violation';
     public const UNPRICEABLE = 'unpriceable';
     public const INVALID_COUPON = 'invalid_coupon';
+    public const UNSUPPORTED_LANGUAGE = 'unsupported_language';
     public const INTERNAL_ERROR = 'internal_error';
 
     private HBookBridge $bridge;
@@ -60,7 +61,7 @@ final class RestController
                 'methods' => 'GET',
                 'callback' => [$this, 'listAccommodations'],
                 'permission_callback' => [$this, 'requireRead'],
-                'args' => self::paginationArgs(),
+                'args' => array_merge(self::paginationArgs(), self::langArg()),
             ],
         ]);
         \register_rest_route(self::NAMESPACE_V1, '/accommodations/(?P<id>\d+)', [
@@ -68,13 +69,13 @@ final class RestController
                 'methods' => 'GET',
                 'callback' => [$this, 'getAccommodation'],
                 'permission_callback' => [$this, 'requireRead'],
-                'args' => [
+                'args' => array_merge([
                     'id' => [
                         'description' => 'Accommodation type id (WordPress post id).',
                         'type' => 'integer',
                         'minimum' => 1,
                     ],
-                ],
+                ], self::langArg()),
             ],
         ]);
         \register_rest_route(self::NAMESPACE_V1, '/availability', [
@@ -82,7 +83,7 @@ final class RestController
                 'methods' => 'POST',
                 'callback' => [$this, 'checkAvailability'],
                 'permission_callback' => [$this, 'requireRead'],
-                'args' => self::stayArgs(),
+                'args' => array_merge(self::stayArgs(), self::langArg()),
             ],
         ]);
         \register_rest_route(self::NAMESPACE_V1, '/price', [
@@ -107,6 +108,21 @@ final class RestController
     // Argument schemas (documentation-only; see BookingController for the
     // rationale — validation stays in RequestValidator for stable codes)
     // ------------------------------------------------------------------
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function langArg(): array
+    {
+        return [
+            'lang' => [
+                'description' => 'Language for text fields: the site language slug (e.g. fr) or '
+                    . 'locale (e.g. fr_FR). Default: the site default language. Untranslated text '
+                    . 'falls back to the default language with language_fallback: true.',
+                'type' => 'string',
+            ],
+        ];
+    }
 
     /**
      * @return array<string, array<string, mixed>>
@@ -261,13 +277,17 @@ final class RestController
     public function listAccommodations(WP_REST_Request $request)
     {
         return $this->guarded(function () use ($request) {
+            $locale = $this->resolveLang($request);
+            if ($locale instanceof WP_Error) {
+                return $locale;
+            }
             $ids = $this->bridge->getAllAccommodationIds();
             $page = max(1, (int) $request->get_param('page'));
             $perPage = min(100, max(1, (int) ($request->get_param('per_page') ?: 20)));
             $slice = array_slice($ids, ($page - 1) * $perPage, $perPage);
             $items = [];
             foreach ($slice as $id) {
-                $item = $this->bridge->getAccommodation($id);
+                $item = $this->bridge->getAccommodation($id, $locale);
                 if ($item !== null) {
                     $items[] = $item;
                 }
@@ -277,6 +297,8 @@ final class RestController
                 'total' => count($ids),
                 'page' => $page,
                 'per_page' => $perPage,
+                'language' => $this->bridge->languageSlug($locale),
+                'available_languages' => $this->bridge->languageSlugs(),
             ], 200);
         });
     }
@@ -287,8 +309,12 @@ final class RestController
     public function getAccommodation(WP_REST_Request $request)
     {
         return $this->guarded(function () use ($request) {
+            $locale = $this->resolveLang($request);
+            if ($locale instanceof WP_Error) {
+                return $locale;
+            }
             $id = (int) $request['id'];
-            $item = $this->bridge->getAccommodation($id);
+            $item = $this->bridge->getAccommodation($id, $locale);
             if ($item === null) {
                 return $this->error(self::NOT_FOUND, 'Unknown accommodation.', 404);
             }
@@ -318,11 +344,16 @@ final class RestController
             if ($errors) {
                 return $this->validationError($errors);
             }
+            $locale = $this->resolveLang($request);
+            if ($locale instanceof WP_Error) {
+                return $locale;
+            }
             $result = $this->availability()->search([
                 'check_in' => (string) $request->get_param('check_in'),
                 'check_out' => (string) $request->get_param('check_out'),
                 'adults' => (int) $request->get_param('adults'),
                 'children' => (int) $request->get_param('children'),
+                'locale' => $locale,
             ]);
             return new WP_REST_Response($result, 200);
         });
@@ -473,6 +504,35 @@ final class RestController
     // Internals
     // ------------------------------------------------------------------
 
+    /**
+     * Resolve the optional `lang` parameter: shape via RequestValidator,
+     * activity via the site's language list (brief v2 §6 error model).
+     *
+     * @return string|null|WP_Error locale, or an error to return
+     */
+    private function resolveLang(WP_REST_Request $request)
+    {
+        $lang = $request->get_param('lang');
+        if ($lang === null || $lang === '') {
+            return null;
+        }
+        $errors = $this->validator()->validateLanguage($lang);
+        if ($errors) {
+            return $this->validationError($errors);
+        }
+        $locale = $this->bridge->resolveLocale((string) $lang);
+        if ($locale === null) {
+            return $this->error(
+                self::UNSUPPORTED_LANGUAGE,
+                'Unsupported language.',
+                400,
+                [],
+                ['allowed' => $this->bridge->languageSlugs()]
+            );
+        }
+        return $locale;
+    }
+
     private function validator(): RequestValidator
     {
         // Site-local "today" (matches how guests perceive dates), not UTC.
@@ -528,11 +588,15 @@ final class RestController
      * @param list<string> $details
      * @return WP_Error
      */
-    private function error(string $code, string $message, int $status, array $details = [])
+    /**
+     * @param list<string> $details
+     * @param array<string, mixed> $extra extra envelope payload
+     */
+    private function error(string $code, string $message, int $status, array $details = [], array $extra = [])
     {
-        return new WP_Error($code, $message, [
+        return new WP_Error($code, $message, array_merge([
             'status' => $status,
             'details' => $details,
-        ]);
+        ], $extra));
     }
 }

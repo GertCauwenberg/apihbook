@@ -83,12 +83,21 @@ final class LoopbackAdapter
      *
      * @param array<string, string|list<string>> $body $_POST-shaped fields
      *        (AdapterPayload::build)
+     * @param string $locale booking language (HBook stores it on the
+     *        reservation; its emails select templates by it)
      * @return array{0: string|null, 1: string|null} [raw body, transport
      *         error message] — exactly one is non-null; both null mean the
      *         outcome is unknown and recovery must run
      */
-    public function call(array $body): array
+    public function call(array $body, string $locale = ''): array
     {
+        if ($locale !== '') {
+            // Consumed by our own sub-request locale filter (the handler
+            // hardcodes get_locale(); this is the only lever — see
+            // docs/phase-2 language notes).
+            $body['hbook-ai-locale'] = $locale;
+        }
+
         // Failure-injection seams for the differential harness (unknown
         // outcome tests); inert unless explicitly enabled.
         if (\defined('HBOOK_AI_ENABLE_TEST_SEAMS')) {

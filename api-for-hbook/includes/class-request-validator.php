@@ -26,6 +26,8 @@ final class RequestValidator
     public const INVALID_QUOTE_ID = 'invalid_quote_id';
     public const INVALID_IDEMPOTENCY_KEY = 'invalid_idempotency_key';
     public const UNKNOWN_PARAMETER = 'unknown_parameter';
+    public const INVALID_LANGUAGE = 'invalid_language';
+    public const UNSUPPORTED_LANGUAGE = 'unsupported_language';
 
     private const DATE_PATTERN = '/^\d{4}-\d{2}-\d{2}$/';
     private const MAX_GUESTS = 100;
@@ -184,6 +186,25 @@ final class RequestValidator
         }
         if (preg_match('/[^\x20-\x7E]/', $key) || $key !== strip_tags($key)) {
             return [self::INVALID_IDEMPOTENCY_KEY];
+        }
+        return [];
+    }
+
+    /**
+     * `lang` parameter shape: Polylang-style slug or locale code. Whether
+     * the language is ACTIVE is resolved against the site's language list
+     * (unsupported_language), here only the shape.
+     *
+     * @param mixed $lang
+     * @return list<string>
+     */
+    public function validateLanguage($lang): array
+    {
+        if ($lang === null || $lang === '') {
+            return [];
+        }
+        if (!is_string($lang) || !preg_match('/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$/', $lang)) {
+            return [self::INVALID_LANGUAGE];
         }
         return [];
     }
