@@ -250,32 +250,54 @@ final class StoreDifferentialTest extends TestCase
     // Capture hook (brief v2 §7.4)
     // ------------------------------------------------------------------
 
-    public function testCaptureListenerRecordsBookings(): void
+    public function testCaptureListenerRecordsApiBookings(): void
     {
         $store = new CaptureStore(self::db());
         $store->hookReservations();
 
-        $resaId = self::createHBookReservation('CAPTR001');
+        $resaId = self::createHBookReservation('CAPTR001', 'aa100001');
         $this->assertIsInt($resaId);
 
         $captured = $store->findByAlphanum('CAPTR001');
         $this->assertNotNull($captured);
         $this->assertSame($resaId, $captured['resa_id']);
         $this->assertSame(7, (int) $captured['resa_info']['accom_id']);
+        $this->assertSame('aa100001', $captured['attempt_nonce']);
+    }
+
+    public function testWebsiteBookingsAreNotCaptured(): void
+    {
+        // Website/admin inserts carry no attempt nonce: they live in HBook's
+        // own resa table and can never match nonce-bound recovery, so the
+        // capture listener skips them (docs/phase-2 §3).
+        $store = new CaptureStore(self::db());
+        $store->hookReservations();
+
+        self::createHBookReservation('WEB00001', null, '2027-05-10', '2027-05-13');
+        $this->assertNull($store->findByAlphanum('WEB00001'));
+        $this->assertNull($store->findSince(
+            gmdate('Y-m-d H:i:s', time() - 300),
+            self::ensureCustomer(),
+            7,
+            '2027-05-10',
+            '2027-05-13',
+            null
+        ));
     }
 
     public function testCaptureFingerprintSearchFindsRecentRows(): void
     {
         $store = new CaptureStore(self::db());
         $store->hookReservations();
-        self::createHBookReservation('CAPTR002');
+        self::createHBookReservation('CAPTR002', 'aa100002', '2027-06-05', '2027-06-08');
 
         $found = $store->findSince(
             gmdate('Y-m-d H:i:s', time() - 300),
             self::ensureCustomer(),
             7,
-            '2027-04-05',
-            '2027-04-08'
+            '2027-06-05',
+            '2027-06-08',
+            'aa100002'
         );
         $this->assertNotNull($found);
         $this->assertSame('CAPTR002', $found['alphanum_id']);
@@ -284,8 +306,9 @@ final class StoreDifferentialTest extends TestCase
             gmdate('Y-m-d H:i:s', time() - 300),
             self::ensureCustomer(),
             7,
-            '2027-04-05',
-            '2027-04-09'
+            '2027-06-05',
+            '2027-06-09',
+            'aa100002'
         );
         $this->assertNull($miss);
     }
@@ -297,19 +320,14 @@ final class StoreDifferentialTest extends TestCase
 
         // The loopback body carries the attempt nonce; the capture listener
         // stores it from $_POST (the sub-request's form body).
-        $_POST['hbook-ai-attempt-nonce'] = 'abc123';
-        try {
-            self::createHBookReservation('CAPTR003');
-        } finally {
-            unset($_POST['hbook-ai-attempt-nonce']);
-        }
+        self::createHBookReservation('CAPTR003', 'abc123', '2027-07-05', '2027-07-08');
 
         $found = $store->findSince(
             gmdate('Y-m-d H:i:s', time() - 300),
             self::ensureCustomer(),
             7,
-            '2027-04-05',
-            '2027-04-08',
+            '2027-07-05',
+            '2027-07-08',
             'abc123'
         );
         $this->assertNotNull($found);
@@ -320,8 +338,8 @@ final class StoreDifferentialTest extends TestCase
             gmdate('Y-m-d H:i:s', time() - 300),
             self::ensureCustomer(),
             7,
-            '2027-04-05',
-            '2027-04-08',
+            '2027-07-05',
+            '2027-07-08',
             'fff999'
         );
         $this->assertNull($foreign);
@@ -331,12 +349,22 @@ final class StoreDifferentialTest extends TestCase
      * Create one reservation through HBook's own HbDataBaseActions::create_resa()
      * (which fires hb_create_reservation — the hook the capture listener uses).
      */
-    private static function createHBookReservation(string $alphanum): int
-    {
+    private static function createHBookReservation(
+        string $alphanum,
+        ?string $attemptNonce = null,
+        string $checkIn = '2027-04-05',
+        string $checkOut = '2027-04-08'
+    ): int {
         $hbdb = new \HbDataBaseActions();
-        $id = $hbdb->create_resa([
-            'check_in' => '2027-04-05',
-            'check_out' => '2027-04-08',
+        if ($attemptNonce !== null) {
+            // Mirror the loopback body: the capture listener reads the nonce
+            // from $_POST of the request that created the reservation.
+            $_POST['hbook-ai-attempt-nonce'] = $attemptNonce;
+        }
+        try {
+            $id = $hbdb->create_resa([
+            'check_in' => $checkIn,
+            'check_out' => $checkOut,
             'adults' => 2,
             'children' => 0,
             'accom_id' => 7,
@@ -362,6 +390,9 @@ final class StoreDifferentialTest extends TestCase
             'invoice_counter' => 1,
             'status' => 'new',
         ]);
+        } finally {
+            unset($_POST['hbook-ai-attempt-nonce']);
+        }
         if ((int) $id <= 0) {
             throw new \RuntimeException('HBook create_resa failed: ' . self::db()->last_error);
         }

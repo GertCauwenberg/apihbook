@@ -1,12 +1,15 @@
 <?php
 /**
- * Capture store: authoritative record of HBook reservation inserts
+ * Capture store: authoritative record of API booking attempts
  * (brief v2 §7.4).
  *
  * A listener on HBook's own hb_create_reservation action appends every
- * insert (id + resa_info) — API and website bookings alike. When a loopback
- * response is lost, this table provides the post-hoc answer to "was the
- * reservation created?", so a timed-out create is never blindly retried.
+ * insert made by the loopback adapter (id + resa_info + the attempt nonce).
+ * When a loopback response is lost, this table provides the post-hoc answer
+ * to "was the reservation created?", so a timed-out create is never blindly
+ * retried. Only adapter-driven attempts are captured: website/admin bookings
+ * live in HBook's resa table and can never match nonce-bound recovery
+ * (docs/phase-2 §3).
  *
  * @package HBookAiApi
  */
@@ -37,19 +40,26 @@ final class CaptureStore
     }
 
     /**
+     * Capture one insert — adapter-driven attempts only.
+     *
+     * The nonce rides along in the loopback form body (unknown keys are
+     * ignored by the handler) and binds this row to the API attempt that
+     * created the reservation. Website and admin bookings carry no nonce:
+     * they are fully recorded in HBook's own resa table and can never be
+     * adopted by nonce-bound recovery, so storing them here would be dead
+     * data (deliberate narrowing of brief v2 §7.4's "every insert" — see
+     * docs/phase-2 §3).
+     *
      * @param array<string, mixed> $resaInfo exactly what HBook passes to
      *        do_action('hb_create_reservation', ...) (no row id)
      */
     public function capture(array $resaInfo): void
     {
-        $alphanum = (string) ($resaInfo['alphanum_id'] ?? '');
-        // The attempt nonce rides along in the loopback form body (unknown
-        // keys are ignored by the handler); it binds this capture row to the
-        // API attempt that created the reservation.
         $nonce = (string) ($_POST['hbook-ai-attempt-nonce'] ?? '');
         if (!preg_match('/^[a-f0-9]{1,64}$/', $nonce)) {
-            $nonce = '';
+            return;
         }
+        $alphanum = (string) ($resaInfo['alphanum_id'] ?? '');
         $this->record($this->resolveResaId($alphanum), $alphanum, $resaInfo, $nonce);
     }
 
