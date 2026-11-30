@@ -292,6 +292,10 @@ final class RestController
             if ($item === null) {
                 return $this->error(self::NOT_FOUND, 'Unknown accommodation.', 404);
             }
+            // Option/choice-id discovery (Phase 2 follow-up): the configured
+            // extras clients need to build options entries for /price,
+            // /quotes and /reservations. The list endpoint stays light.
+            $item['options'] = $this->bridge->getAccommodationOptions($id);
             return new WP_REST_Response($item, 200);
         });
     }

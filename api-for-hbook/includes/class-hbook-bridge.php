@@ -436,6 +436,18 @@ final class HBookBridge implements HBookGateway
         return array_map('intval', $ids);
     }
 
+    /**
+     * Configured extras for one accommodation (option/choice-id discovery,
+     * GET /accommodations/{id}): exactly the option set the booking handler
+     * and QuoteCalculator accept.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function getAccommodationOptions(int $accomId): array
+    {
+        return OptionsPresenter::present($this->getOptionsWithChoices($accomId));
+    }
+
     private function requireHBookFile(string $relative): void
     {
         $pluginFile = \WP_PLUGIN_DIR . '/hbook/hbook.php';
