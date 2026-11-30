@@ -23,14 +23,14 @@ if (!defined('ABSPATH')) {
 
 require_once __DIR__ . '/includes/autoload.php';
 
-// Capture listener (brief v2 §7.4): appends every HBook reservation insert
+// Capture listener : appends every HBook reservation insert
 // to the capture table, in this request and in loopback sub-requests alike.
 (new \HBookAiApi\CaptureStore())->hookReservations();
 
 // Loopback ping responder used by the adapter's reachability probe.
 \HBookAiApi\LoopbackAdapter::registerPingHandler();
 
-// TTL cleanup for quotes/idempotency/rate windows (brief v2 §7.4).
+// TTL cleanup for quotes/idempotency/rate windows .
 add_action(\HBookAiApi\Schema::CRON_HOOK, static function (): void {
     \HBookAiApi\Schema::purgeExpired();
 });
@@ -50,9 +50,9 @@ add_action('plugins_loaded', static function (): void {
     try {
         $bridge->assertCompatible();
     } catch (\RuntimeException $error) {
-        // Fail safe: register no REST routes (brief v2 §14); tell the admin.
+        // Fail safe: register no REST routes ; tell the admin.
         add_action('admin_notices', static function () use ($error): void {
-            echo '<div class="notice notice-error"><p>HBook AI API disabled: '
+            echo '<div class="notice notice-error"><p>API for HBook  disabled: '
                 . esc_html($error->getMessage())
                 . '</p></div>';
         });
@@ -145,7 +145,7 @@ if (defined('WP_CLI') && WP_CLI) {
         }
 
         /**
-         * Revoke an API key by plaintext value (brief v2 §10).
+         * Revoke an API key by plaintext value .
          *
          * ## OPTIONS
          *
