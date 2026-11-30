@@ -21,9 +21,9 @@ Back up first if the audit trail matters. HBook's own data is never touched.
 phpunit -c tests/phpunit.xml
 
 ### full suite inside the WordPress containers
-mkdir -p docker/.hbook-src && unzip -qo hbook.zip -d docker/.hbook-src
-docker compose -f docker/docker-compose.yml up -d db wordpress
-docker compose -f docker/docker-compose.yml run --rm --entrypoint /bin/bash cli /scripts/install-wp.sh
+mkdir -p docker/.hbook-src && unzip -qo hbook.zip -d docker/.hbook-src\
+docker compose -f docker/docker-compose.yml up -d db wordpress\
+docker compose -f docker/docker-compose.yml run --rm --entrypoint /bin/bash cli /scripts/install-wp.sh\
 docker compose -f docker/docker-compose.yml run --rm phpunit all
 
 ## License
