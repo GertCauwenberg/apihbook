@@ -84,6 +84,45 @@ final class RequestGuard
     }
 
     /**
+     * Permission callback body for endpoints that accept any valid key
+     * regardless of scope (the MCP endpoint: per-tool scopes are enforced
+     * by the REST routes each tool call dispatches to). Same transport
+     * policy and rate limits as authorize(), charged on the 'mcp' budget.
+     */
+    public function authorizeAny(WP_REST_Request $request): bool|WP_Error
+    {
+        if ($this->httpsRequired() && !\is_ssl()) {
+            return new WP_Error(
+                self::ERROR_HTTPS_REQUIRED,
+                'HTTPS is required for this API.',
+                ['status' => 403]
+            );
+        }
+
+        $limits = $this->rateLimits();
+        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        if ($ip !== '' && !$this->limiter->hit('ip:' . $ip, (int) ($limits['ip'] ?? 240), 60)) {
+            return $this->rateLimited();
+        }
+
+        $identity = $this->identify($request);
+        $this->identity = $identity;
+        if ($identity === null) {
+            return new WP_Error(
+                self::ERROR_UNAUTHORIZED,
+                'A valid API key is required.',
+                ['status' => 401]
+            );
+        }
+
+        $perMinute = (int) ($limits['mcp'] ?? 120);
+        if (!$this->limiter->hit('key:' . $identity['id'] . ':mcp', $perMinute, 60)) {
+            return $this->rateLimited();
+        }
+        return true;
+    }
+
+    /**
      * Stable client id (API-key hash or client label) binding quotes and
      * idempotency keys.
      */
@@ -126,6 +165,7 @@ final class RequestGuard
             'read' => 120,
             'quote' => 10,
             'book' => 5,
+            'mcp' => 120,
             'ip' => 240,
         ];
         $filtered = (array) \apply_filters('hbook_ai_rate_limits', $defaults);

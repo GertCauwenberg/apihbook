@@ -2,20 +2,24 @@
 Contributors: gertc
 Requires at least: 7.0.0
 Tested up to: 7.1
-Stable tag: 0.6.0
+Stable tag: 0.7.0
 Requires PHP: 8.0
 License: GPL v2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-REST API for the HBook booking plugin — availability, pricing, quotes and quote-committed reservation creation.
+MCP server and REST API for the HBook booking plugin — availability, pricing, quotes and quote-committed reservation creation.
 
 
 == Description ==
-If you are already using the HBook plugin from Maestrel, this plugin will add a REST API to your website. Having this REST API allows you - or others - to check availabiltiy, get a price quote or even book your accomodation automatically. Having an API is a first step towards an AI-agent friendly booking system.
+If you are already using the HBook plugin from Maestrel, this plugin will add a REST API and an MCP server to your website. Having this allows you - or others - to check availabiltiy, get a price quote or even book your accomodation automatically. Having an API is a first step towards an AI-agent friendly booking system.
 
 The plugin tries to be as light as possible, all the information about your accomodation, prices and availability is provided by HBook itself. The plugin doesn\'t even have any settings of its own.
 
-If you don\'t specify a language, the plugin will return information in the default language of your website. If you do, the plugin will try to use the Polylang plugin to retrieve information in the requested language.
+If you don\'t specify a language, the plugin will return information in the default language of your website. If you do, the plugin will try to use the Polylang plugin to retrieve information in the requested language. The supported languages are listed by `GET /hbook-ai/v1/languages`.
+
+== MCP ==
+
+Besides the REST API, the plugin exposes the same functionality as an MCP server (Model Context Protocol, revision 2026-07-28) at `POST /hbook-ai/v1/mcp`, so AI agents can use the booking tools directly. It uses the same API keys, scopes and rate limits as the REST API. The site\'s agentic resources are advertised at `/.well-known/ard.json` (Agentic Resource Discovery), which needs pretty permalinks; the same manifest is available at `GET /hbook-ai/v1/ard.json`.
 
 == Authentication ==
 
@@ -40,11 +44,14 @@ Full documentation in the included openapi file
   POST /hbook-ai/v1/availability
   POST /hbook-ai/v1/price
   POST /hbook-ai/v1/coupons/validate
+  GET /hbook-ai/v1/languages
   POST /hbook-ai/v1/quotes
   GET /hbook-ai/v1/quotes/{id}
   POST /hbook-ai/v1/reservations
   GET /hbook-ai/v1/reservations/{reference}
   GET /hbook-ai/v1/customer-fields
+  GET /hbook-ai/v1/ard.json
+  GET /hbook-ai/v1/openapi.json
 
 == Notes ==
 
@@ -54,6 +61,10 @@ The maintainer of this plugin is in no way associated with Maestrel. The plugin 
 As simple as it gets - import the plugin in your wordpress site, activate it, and that\'s it. Just one caveat: you have to install and activate the HBook plugin before this one.
 
 == Changelog ==
+0.7:
+   - Add an MCP server endpoint for AI agents (MCP 2026-07-28, streamable HTTP)
+   - Add agentic discovery: /.well-known/ard.json (ARD) and the OpenAPI JSON endpoint
+
 0.6:
    - Fix all errors reported by WP check plugin
 

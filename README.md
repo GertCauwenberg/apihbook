@@ -15,6 +15,17 @@ it created — its six `wp_hbook_ai_*` tables (incl. the audit/capture provenanc
 its options (API keys) and the cleanup cron — via `uninstall.php`. 
 Back up first if the audit trail matters. HBook's own data is never touched.
 
+## MCP & agentic discovery
+
+`POST /wp-json/hbook-ai/v1/mcp` — Model Context Protocol endpoint for
+agents (protocol revision 2026-07-28, streamable HTTP, stateless, one tool
+per REST endpoint). Tool calls dispatch onto the REST routes: the same API
+keys, scopes, rate limits and stable error envelopes apply.
+`/.well-known/ard.json` advertises the MCP server and the REST API to
+Agentic Resource Discovery (ARD) services; REST fallbacks are
+`GET /hbook-ai/v1/ard.json` and `GET /hbook-ai/v1/openapi.json` (the
+manifest needs pretty permalinks for the well-known path).
+
 
 ## Tests
 ### pure unit tests (host, no WordPress)

@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: API for HBook
-  version: 0.5.0
+  version: 0.7.0
   description: |
     AI-facing REST API for the HBook booking plugin — accommodation catalog,
     availability, pricing, coupons, quote-committed reservation creation and
@@ -65,6 +65,16 @@ info:
     payload on the same key is a 409), a pre-create price-drift guard
     (re-approval required on change) and unknown-outcome recovery. Quote and
     pricing totals are computed with HBook's own pricing primitives.
+
+    ## MCP & agentic discovery
+
+    The same surface is exposed to agents over the Model Context Protocol
+    (`POST /hbook-ai/v1/mcp`, protocol revision 2026-07-28, streamable HTTP,
+    stateless) with one tool per endpoint. Tool calls dispatch onto these
+    REST routes: identical keys, scopes, rate limits and error envelopes.
+    The site's agentic resources are advertised per the ARD spec at
+    `/.well-known/ard.json` (REST fallback `GET /hbook-ai/v1/ard.json`);
+    this document is served at `GET /hbook-ai/v1/openapi.json`.
   license:
     name: GPL-2.0-or-later
     url: https://www.gnu.org/licenses/gpl-2.0.html
@@ -90,7 +100,9 @@ tags:
   - name: Reservations
     description: Quote-committed booking and read-back (book / read scope)
   - name: Discovery
-    description: Guest form-field schema and supported-language discovery
+    description: Guest form-field schema, supported languages and agentic discovery
+  - name: MCP
+    description: Model Context Protocol endpoint for agents (streamable HTTP)
 
 paths:
   /hbook-ai/v1/accommodations:
@@ -727,6 +739,140 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /hbook-ai/v1/mcp:
+    post:
+      tags: [MCP]
+      summary: MCP endpoint (JSON-RPC 2.0, streamable HTTP)
+      description: |
+        The Model Context Protocol endpoint (protocol revision 2026-07-28,
+        stateless). One JSON-RPC message per POST — `server/discover`,
+        `tools/list` or `tools/call` — answered with a single
+        `application/json` object; tool calls dispatch onto the REST routes
+        of this API with the same keys, scopes, rate limits and error
+        envelopes. Requests must carry the `MCP-Protocol-Version`,
+        `Mcp-Method` and (for `tools/call`) `Mcp-Name` headers plus the
+        required `_meta` protocol fields. GET and DELETE return 405 (this
+        server offers no server-initiated streams and uses no sessions).
+      operationId: mcpEndpoint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: A JSON-RPC 2.0 request or notification.
+              properties:
+                jsonrpc:
+                  type: string
+                  const: "2.0"
+                id:
+                  description: Request id — string or integer (absent for notifications).
+                  oneOf:
+                    - type: string
+                    - type: integer
+                method:
+                  type: string
+                  enum: [server/discover, tools/list, tools/call]
+                params:
+                  type: object
+                  description: Method params with the required _meta protocol fields.
+              required: [jsonrpc, method]
+      responses:
+        "200":
+          description: |
+            JSON-RPC response: either a result (`resultType: "complete"`)
+            or a JSON-RPC error object. Tool execution failures are results
+            with `isError: true` carrying the stable error envelope.
+          content:
+            application/json:
+              schema:
+                type: object
+        "202":
+          description: Notification accepted (empty body).
+        "400":
+          description: |
+            JSON-RPC error: `code` is `-32700` (parse error), `-32600`
+            (invalid request), `-32602` (invalid params), `-32020`
+            (HeaderMismatch) or `-32022` (UnsupportedProtocolVersion, with
+            `data.supported`).
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`code: -32601` (method not found)."
+          content:
+            application/json:
+              schema:
+                type: object
+        "405":
+          description: "`code: mcp_method_not_allowed` — only POST is served."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "406":
+          description: "`code: mcp_not_acceptable` — Accept must list application/json and text/event-stream."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: "`code: mcp_payload_too_large` — request body exceeds 64 KiB."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /hbook-ai/v1/ard.json:
+    get:
+      tags: [Discovery]
+      summary: ARD manifest (Agentic Resource Discovery)
+      description: |
+        The site's agentic resource catalog: ARD entries for the MCP server
+        and this REST API, for discovery services to index. Public — no API
+        key. Where pretty permalinks are enabled the same manifest is served
+        at `/.well-known/ard.json` (with `Access-Control-Allow-Origin: *`).
+      operationId: getArdManifest
+      responses:
+        "200":
+          description: The ARD manifest.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArdManifest"
+
+  /hbook-ai/v1/openapi.json:
+    get:
+      tags: [Discovery]
+      summary: This OpenAPI document
+      description: |
+        The OpenAPI description of this API as JSON, the artifact the ARD
+        manifest advertises as `application/openapi+json`. Public — no API
+        key.
+      operationId: getOpenApiDocument
+      responses:
+        "200":
+          description: The OpenAPI document.
+          content:
+            application/json:
+              schema:
+                type: object
+        "404":
+          description: "`code: openapi_unavailable` — the document is not installed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
 
@@ -1693,3 +1839,44 @@ components:
             fallback:
               type: string
               description: "Fallback behaviour for untranslated text (`language_fallback: true`)."
+
+    ArdEntry:
+      type: object
+      description: One ARD entry (Agentic Resource Discovery).
+      required: [identifier, displayName, type, url]
+      properties:
+        identifier:
+          type: string
+          description: Domain-anchored discovery handle (urn:air:<publisher>:<name>).
+          example: urn:air:example.com:hbook-ai/mcp
+        displayName:
+          type: string
+        type:
+          type: string
+          description: Artifact type as an IANA media type.
+          example: application/mcp-server-card+json
+        url:
+          type: string
+          description: Where the artifact lives.
+        capabilities:
+          type: array
+          items:
+            type: string
+          description: Short capability tokens (MCP tool names).
+        description:
+          type: string
+        representativeQueries:
+          type: array
+          items:
+            type: string
+          description: Sample natural-language queries this resource serves (2-5).
+
+    ArdManifest:
+      type: object
+      description: The /.well-known/ard.json document.
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/ArdEntry"

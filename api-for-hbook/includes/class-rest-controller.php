@@ -70,13 +70,7 @@ final class RestController
                 'methods' => 'GET',
                 'callback' => [$this, 'getAccommodation'],
                 'permission_callback' => [$this, 'requireRead'],
-                'args' => array_merge([
-                    'id' => [
-                        'description' => 'Accommodation type id (WordPress post id).',
-                        'type' => 'integer',
-                        'minimum' => 1,
-                    ],
-                ], self::langArg()),
+                'args' => array_merge(self::accommodationIdArgs(), self::langArg()),
             ],
         ]);
         \register_rest_route(self::NAMESPACE_V1, '/availability', [
@@ -130,6 +124,20 @@ final class RestController
                     . 'Default: the site default language. Untranslated text '
                     . 'falls back to the default language with language_fallback: true.',
                 'type' => 'string',
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function accommodationIdArgs(): array
+    {
+        return [
+            'id' => [
+                'description' => 'Accommodation type id (WordPress post id).',
+                'type' => 'integer',
+                'minimum' => 1,
             ],
         ];
     }
