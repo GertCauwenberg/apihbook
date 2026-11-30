@@ -8,6 +8,7 @@
  *   POST /availability
  *   POST /price
  *   POST /coupons/validate
+ *   GET  /languages (the `lang` vocabulary: supported languages)
  *
  * Stable error model: every error is a WP_Error serialized as
  *   {"code": "<stable_id>", "message": "...",
@@ -102,6 +103,14 @@ final class RestController
                 'args' => self::couponArgs(),
             ],
         ]);
+        \register_rest_route(self::NAMESPACE_V1, '/languages', [
+            [
+                'methods' => 'GET',
+                'callback' => [$this, 'listLanguages'],
+                'permission_callback' => [$this, 'requireRead'],
+                'args' => [],
+            ],
+        ]);
     }
 
     // ------------------------------------------------------------------
@@ -117,7 +126,8 @@ final class RestController
         return [
             'lang' => [
                 'description' => 'Language for text fields: the site language slug (e.g. fr) or '
-                    . 'locale (e.g. fr_FR). Default: the site default language. Untranslated text '
+                    . 'locale (e.g. fr_FR) — supported values: GET /languages. '
+                    . 'Default: the site default language. Untranslated text '
                     . 'falls back to the default language with language_fallback: true.',
                 'type' => 'string',
             ],
@@ -497,6 +507,23 @@ final class RestController
                     'amount_type' => (string) ($coupon['amount_type'] ?? ''),
                 ],
             ], 200);
+        });
+    }
+
+    /**
+     * Language discovery: the active languages the `lang` parameter accepts
+     * (Phase 2 follow-up: multilingual support). Mirrors GET /customer-fields
+     * — a discovery endpoint so clients never have to guess the vocabulary.
+     *
+     * @return WP_REST_Response|WP_Error
+     */
+    public function listLanguages(WP_REST_Request $request)
+    {
+        return $this->guarded(function () {
+            return new WP_REST_Response(
+                LanguagePresenter::describe($this->bridge->getLanguages()),
+                200
+            );
         });
     }
 

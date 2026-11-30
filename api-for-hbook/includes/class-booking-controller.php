@@ -147,7 +147,8 @@ final class BookingController
             ],
             'lang' => [
                 'description' => 'Language slug or locale for the booking (stored on the reservation '
-                    . 'and used for its emails; see GET /customer-fields for field labels). '
+                    . 'and used for its emails; supported values: GET /languages; '
+                    . 'see GET /customer-fields for field labels). '
                     . 'Default: the site default language.',
                 'type' => 'string',
             ],

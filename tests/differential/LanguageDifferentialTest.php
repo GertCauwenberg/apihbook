@@ -185,6 +185,48 @@ final class LanguageDifferentialTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // Language discovery (GET /languages)
+    // ------------------------------------------------------------------
+
+    public function testLanguagesEndpointListsTheActiveLanguages(): void
+    {
+        $response = $this->call('GET', '/languages');
+        $this->assertSame(200, $response->get_status());
+        $data = (array) $response->get_data();
+        $bySlug = [];
+        foreach ((array) $data['languages'] as $language) {
+            $bySlug[(string) $language['slug']] = (array) $language;
+        }
+        $this->assertEqualsCanonicalizing(['en', 'fr'], array_keys($bySlug));
+        $this->assertSame('en_US', $bySlug['en']['locale']);
+        $this->assertSame('fr_FR', $bySlug['fr']['locale']);
+        $this->assertNotEmpty((string) $bySlug['fr']['name']);
+        $this->assertTrue((bool) $bySlug['en']['default']);
+        $this->assertFalse((bool) $bySlug['fr']['default']);
+        $this->assertSame('en', (string) $data['default']);
+    }
+
+    public function testEveryDiscoveredSlugIsAcceptedByLang(): void
+    {
+        $data = (array) $this->call('GET', '/languages')->get_data();
+        foreach ((array) $data['languages'] as $language) {
+            $slug = (string) $language['slug'];
+            $response = $this->call('GET', '/accommodations/' . self::$accomId, ['lang' => $slug]);
+            $this->assertSame(200, $response->get_status(), $slug);
+            $this->assertSame($slug, (string) ((array) $response->get_data())['language'], $slug);
+        }
+    }
+
+    public function testLanguagesEndpointDocumentsTheLangParameter(): void
+    {
+        $data = (array) $this->call('GET', '/languages')->get_data();
+        $notes = (array) $data['notes'];
+        $this->assertStringContainsString('slug', (string) $notes['lang_parameter']);
+        $this->assertStringContainsString('locale', (string) $notes['lang_parameter']);
+        $this->assertStringContainsString('language_fallback', (string) $notes['fallback']);
+    }
+
+    // ------------------------------------------------------------------
     // Booking language (resa.lang -> email template language)
     // ------------------------------------------------------------------
 

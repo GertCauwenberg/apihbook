@@ -52,6 +52,8 @@ final class RouteSchemaDifferentialTest extends TestCase
             '/hbook-ai/v1/quotes/(?P<id>qt_[0-9a-f]{32})' => ['id'],
             '/hbook-ai/v1/reservations' => ['quote_id', 'idempotency_key', 'guest_approved', 'guest'],
             '/hbook-ai/v1/reservations/(?P<reference>[A-Za-z0-9]{4,16})' => ['reference'],
+            '/hbook-ai/v1/customer-fields' => [],
+            '/hbook-ai/v1/languages' => [],
         ];
         foreach ($expected as $route => $argNames) {
             $handlers = $this->handlersFor($route);
