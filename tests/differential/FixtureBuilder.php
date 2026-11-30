@@ -129,8 +129,13 @@ final class FixtureBuilder
             'post_title' => self::TITLE_PREFIX . ($spec['title'] ?? 'Accommodation'),
             'post_type' => 'hb_accommodation',
             'post_status' => 'publish',
-            'post_content' => '',
+            'post_content' => $spec['content'] ?? '',
         ]);
+        // Polylang keeps only default-language posts as canonical ids
+        // (HBook's get_all_accom_ids) — fixtures must speak that convention.
+        if (function_exists('pll_set_post_language')) {
+            pll_set_post_language($postId, (string) pll_default_language());
+        }
         $defaults = [
             'accom_occupancy' => 2,
             'accom_max_occupancy' => 2,
@@ -155,6 +160,43 @@ final class FixtureBuilder
         }
         return (int) $postId;
     }
+
+    /**
+     * Create a translation of an accommodation and link the pair (Polylang).
+     * Returns the translated post id, or 0 when Polylang is absent.
+     */
+    public function createAccommodationTranslation(int $postId, string $language, string $title, string $content = ''): int
+    {
+        if (!function_exists('pll_save_post_translations')) {
+            return 0;
+        }
+        $translatedId = (int) wp_insert_post([
+            'post_title' => $title,
+            'post_type' => 'hb_accommodation',
+            'post_status' => 'publish',
+            'post_content' => $content,
+        ]);
+        pll_set_post_language($translatedId, $language);
+        $translations = pll_get_post_translations($postId);
+        $translations[$language] = $translatedId;
+        pll_save_post_translations($translations);
+        // Mirror the canonical accommodation's HBook configuration.
+        foreach (self::TRANSLATED_META as $metaKey) {
+            $value = get_post_meta($postId, $metaKey, true);
+            if ($value !== '') {
+                update_post_meta($translatedId, $metaKey, $value);
+            }
+        }
+        return $translatedId;
+    }
+
+    /** Post meta a translated sibling needs to behave like its canonical. */
+    private const TRANSLATED_META = [
+        'accom_occupancy',
+        'accom_max_occupancy',
+        'accom_min_occupancy',
+        'accom_quantity',
+    ];
 
     /**
      * @param array<string, mixed> $spec

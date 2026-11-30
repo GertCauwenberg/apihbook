@@ -51,16 +51,21 @@ fi
 wp plugin activate hbook
 wp plugin activate api-for-hbook
 
-# 4. Seed baseline options the composition reads.
+# 4. Multilingual rig (Polylang): the integration supports language-aware
+#    text and booking language (brief v2 fixture matrix "Multilingual" row).
+wp plugin install polylang --activate >/dev/null 2>&1 || true
+wp eval-file /scripts/setup-polylang.php
+
+# 5. Seed baseline options the composition reads.
 wp option update hb_currency USD >/dev/null 2>&1 || true
 wp option update hb_price_precision decimals >/dev/null 2>&1 || true
 wp option update hb_display_price yes >/dev/null 2>&1 || true
-
-# 5. Test/staging environment: the HTTPS guard only applies to
+ 
+# 6. Test/staging environment: the HTTPS guard only applies to
 #    production environment types.
 wp config set WP_ENVIRONMENT_TYPE development >/dev/null 2>&1 || true
 
-# 6. Test-rig glue (mu-plugin): container-local loopback URL and rate-limit
+# 7. Test-rig glue (mu-plugin): container-local loopback URL and rate-limit
 #    headroom for e2e traffic. Staging/test only — never deploy this file.
 mkdir -p wp-content/mu-plugins
 cat > wp-content/mu-plugins/hbook-ai-test-env.php <<'MUPLUGIN'
