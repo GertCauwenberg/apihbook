@@ -2,13 +2,18 @@
 /**
  * Minimal autoloader for the hbook-ai-api plugin.
  *
- * Maps HBookAiApi\Foo_Bar to includes/class-foo-bar.php. WordPress-free so
- * the same classes load under plain PHP for unit tests.
+ * Maps HBookAiApi\Foo_Bar to includes/class-foo-bar.php. WordPress-free
+ * apart from the direct-access guard below (the host unit tests define
+ * ABSPATH) so the same classes load under plain PHP for unit tests.
  *
  * @package HBookAiApi
  */
 
 declare(strict_types=1);
+
+if (!defined('ABSPATH')) {
+    exit; // Direct access not allowed.
+}
 
 if (defined('HBOOK_AI_API_AUTOLOAD')) {
     return;

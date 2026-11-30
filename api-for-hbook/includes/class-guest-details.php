@@ -382,8 +382,9 @@ final class GuestDetails
             return '';
         }
         // Reject markup and control characters outright: HBook strips tags
-        // but the REST layer is the gate (brief v2 §10).
-        if ($value !== strip_tags($value) || preg_match('/[\x00-\x1F\x7F]/', $value)) {
+        // but the REST layer is the gate (brief v2 §10). wp_strip_all_tags()
+        // trims, so compare against the trimmed form.
+        if (trim($value) !== wp_strip_all_tags($value) || preg_match('/[\x00-\x1F\x7F]/', $value)) {
             return null;
         }
         $type = (string) ($field['type'] ?? '');

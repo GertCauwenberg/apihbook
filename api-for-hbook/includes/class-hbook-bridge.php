@@ -68,6 +68,7 @@ final class HBookBridge implements HBookGateway
         ];
         foreach ($required as [$class, $method]) {
             if (!method_exists($class, $method)) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Diagnostic surfaces only through the esc_html()'d admin notice or a generic REST internal error.
                 throw new RuntimeException("HBook API drift: {$class}::{$method} missing");
             }
         }
@@ -88,10 +89,12 @@ final class HBookBridge implements HBookGateway
             throw new RuntimeException('HBook version could not be determined');
         }
         if ($match[1] !== self::TESTED_VERSION) {
+            // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Diagnostic surfaces only through the esc_html()'d admin notice or a generic REST internal error.
             throw new RuntimeException(
                 "HBook version drift: expected " . self::TESTED_VERSION
                 . ", found {$match[1]}"
             );
+            // phpcs:enable
         }
     }
 
@@ -340,9 +343,21 @@ final class HBookBridge implements HBookGateway
             $map[$noLonger] = 'sold_out';
         }
         // Guest-visible fixed messages from the handler (front-end-ajax-actions).
-        $map[esc_html(translate('Error. Could not calculate price.', 'hbook-admin', (string) $locale))] = 'unpriceable';
-        $map[esc_html(translate('Error. Could not create customer.', 'hbook-admin', (string) $locale))] = 'adapter_error';
-        $map[esc_html(translate('Error. Could not create reservation.', 'hbook-admin', (string) $locale))] = 'adapter_error';
+        // WP's translate() has no locale parameter, so switch locales to build
+        // the map in the SAME locale the loopback sub-request runs in
+        // (switch_to_locale reloads HBook's text domain for that locale).
+        $switched = $locale !== null && \switch_to_locale($locale);
+        try {
+            // phpcs:disable WordPress.WP.I18n.TextDomainMismatch -- Deliberately HBook's 'hbook-admin' domain: these are HBook's own strings and must match what HBook's handler emits.
+            $map[esc_html__('Error. Could not calculate price.', 'hbook-admin')] = 'unpriceable';
+            $map[esc_html__('Error. Could not create customer.', 'hbook-admin')] = 'adapter_error';
+            $map[esc_html__('Error. Could not create reservation.', 'hbook-admin')] = 'adapter_error';
+            // phpcs:enable
+        } finally {
+            if ($switched) {
+                \restore_current_locale();
+            }
+        }
         return $map;
     }
 
@@ -592,6 +607,7 @@ final class HBookBridge implements HBookGateway
         }
         $file = \WP_PLUGIN_DIR . '/hbook/' . $relative;
         if (!is_file($file)) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Internal diagnostic; mapped to a generic REST internal error before any output.
             throw new RuntimeException("HBook file missing: {$relative}");
         }
         require_once $file;

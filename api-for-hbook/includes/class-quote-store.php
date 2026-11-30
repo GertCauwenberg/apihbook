@@ -43,6 +43,7 @@ final class QuoteStore
         if ($inserted === false) {
             // Never hand out a quote id that is not stored (it would surface
             // as a confusing quote_not_found at commit time).
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Internal diagnostic; mapped to a generic REST internal error before any output.
             throw new \RuntimeException('quote store insert failed: ' . $this->db->last_error);
         }
         return $quoteId;

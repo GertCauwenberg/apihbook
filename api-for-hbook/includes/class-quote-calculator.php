@@ -67,6 +67,7 @@ final class QuoteCalculator
         // Steps 1–2a: accommodation subtotal via HbPriceCalc.
         $priceResult = $this->gateway->getAccomPrice($accomId, $checkIn, $checkOut, $adults, $children);
         if (empty($priceResult['success'])) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
             throw new RuntimeException((string) ($priceResult['error'] ?? 'price_calc_failed'));
         }
         $accomSubtotal = (float) $priceResult['prices']['accom_total'];
@@ -210,11 +211,13 @@ final class QuoteCalculator
         foreach ($optionsRequest as $entry) {
             $optionId = (int) ($entry['option_id'] ?? 0);
             if (!isset($metaById[$optionId])) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
                 throw new InvalidArgumentException("unknown option: {$optionId}");
             }
             // HBook prices each option once (hb_create_resa iterates the DB
             // option list): reject duplicate entries rather than double-charge.
             if (isset($seen[$optionId])) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
                 throw new InvalidArgumentException("duplicate option: {$optionId}");
             }
             $seen[$optionId] = true;
@@ -225,11 +228,13 @@ final class QuoteCalculator
             if ($isQuantityType) {
                 if (!array_key_exists('quantity', $entry)) {
                     throw new InvalidArgumentException(
+                        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
                         "option {$optionId} requires a quantity"
                     );
                 }
                 $quantity = (int) $entry['quantity'];
                 if ($quantity < 0) {
+                    // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
                     throw new InvalidArgumentException("invalid quantity for option: {$optionId}");
                 }
                 if ($quantity === 0) {
@@ -245,11 +250,13 @@ final class QuoteCalculator
             } elseif ((string) ($meta['choice_type'] ?? '') === 'multiple') {
                 if (!array_key_exists('choice_id', $entry)) {
                     throw new InvalidArgumentException(
+                        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
                         "option {$optionId} requires a choice_id"
                     );
                 }
                 $choiceId = (int) $entry['choice_id'];
                 if (!$this->choiceBelongsToOption($meta, $choiceId)) {
+                    // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
                     throw new InvalidArgumentException("unknown choice {$choiceId} for option: {$optionId}");
                 }
                 $unitPrice = (float) ($priceMap['option_choice_' . $choiceId] ?? 0.0);
@@ -265,6 +272,7 @@ final class QuoteCalculator
                 // error, not a silent omission.
                 if (!array_key_exists('quantity', $entry)) {
                     throw new InvalidArgumentException(
+                        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
                         "option {$optionId} requires a quantity"
                     );
                 }

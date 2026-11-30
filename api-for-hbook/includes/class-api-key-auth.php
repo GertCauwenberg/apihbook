@@ -37,10 +37,12 @@ final class ApiKeyAuth
         $validScopes = [self::SCOPE_READ, self::SCOPE_QUOTE, self::SCOPE_BOOK];
         foreach ($scopes as $scope) {
             if (!in_array($scope, $validScopes, true)) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Validation message; surfaced only in CLI contexts (WP-CLI key lifecycle, seed scripts), never HTML.
                 throw new \InvalidArgumentException("unknown scope: {$scope}");
             }
         }
         if ($client !== '' && !preg_match('/^[A-Za-z0-9._-]{1,64}$/', $client)) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Validation message; surfaced only in CLI contexts (WP-CLI key lifecycle, seed scripts), never HTML.
             throw new \InvalidArgumentException("invalid client label: {$client}");
         }
         $plaintext = 'hai_' . bin2hex(random_bytes(24));

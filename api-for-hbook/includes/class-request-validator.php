@@ -153,7 +153,8 @@ final class RequestValidator
             return [self::INVALID_COUPON_CODE];
         }
         // Coupon codes are plain tokens; reject markup-ish content outright.
-        if ($code !== strip_tags($code)) {
+        // (wp_strip_all_tags() trims, so compare against the trimmed form.)
+        if (trim($code) !== wp_strip_all_tags($code)) {
             return [self::INVALID_COUPON_CODE];
         }
         return [];
@@ -184,7 +185,7 @@ final class RequestValidator
         if (!is_string($key) || $key === '' || strlen($key) > 128) {
             return [self::INVALID_IDEMPOTENCY_KEY];
         }
-        if (preg_match('/[^\x20-\x7E]/', $key) || $key !== strip_tags($key)) {
+        if (preg_match('/[^\x20-\x7E]/', $key) || trim($key) !== wp_strip_all_tags($key)) {
             return [self::INVALID_IDEMPOTENCY_KEY];
         }
         return [];

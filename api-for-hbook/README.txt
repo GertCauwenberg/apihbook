@@ -1,0 +1,79 @@
+=== API for HBook ===
+Contributors: gertc
+Requires at least: 7.0.0
+Tested up to: 7.1
+Stable tag: 0.6.0
+Requires PHP: 8.0
+License: GPL v2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+REST API for the HBook booking plugin — availability, pricing, quotes and quote-committed reservation creation.
+
+
+== Description ==
+If you are already using the HBook plugin from Maestrel, this plugin will add a REST API to your website. Having this REST API allows you - or others - to check availabiltiy, get a price quote or even book your accomodation automatically. Having an API is a first step towards an AI-agent friendly booking system.
+
+The plugin tries to be as light as possible, all the information about your accomodation, prices and availability is provided by HBook itself. The plugin doesn\'t even have any settings of its own.
+
+If you don\'t specify a language, the plugin will return information in the default language of your website. If you do, the plugin will try to use the Polylang plugin to retrieve information in the requested language.
+
+== Authentication ==
+
+Bearer API keys (`Authorization: Bearer hai_...`), issued and revoked via
+WP-CLI (`wp hbook-ai-key create|revoke`). Every key carries one or more
+scopes:
+
+| Scope   | Grants                                                            |
+|---------|-------------------------------------------------------------------|
+| `read`  | catalog, availability, price, coupons, customer-fields, reservation read-back |
+| `quote` | `POST /quotes`, `GET /quotes/{id}`                                |
+| `book`  | `POST /reservations`                                              |
+
+A **client label** groups several keys under one identity: quotes and
+idempotency keys bind to the client, not to individual keys.
+
+== REST API ==
+
+Full documentation in the included openapi file
+  GET /hbook-ai/v1/accommodations
+  GET /hbook-ai/v1/accommodations/{id}
+  POST /hbook-ai/v1/availability
+  POST /hbook-ai/v1/price
+  POST /hbook-ai/v1/coupons/validate
+  POST /hbook-ai/v1/quotes
+  GET /hbook-ai/v1/quotes/{id}
+  POST /hbook-ai/v1/reservations
+  GET /hbook-ai/v1/reservations/{reference}
+  GET /hbook-ai/v1/customer-fields
+
+== Notes ==
+
+The maintainer of this plugin is in no way associated with Maestrel. The plugin has been tested with HBook 2.2.1
+
+== Installation ==
+As simple as it gets - import the plugin in your wordpress site, activate it, and that\'s it. Just one caveat: you have to install and activate the HBook plugin before this one.
+
+== Changelog ==
+0.6:
+   - Fix all errors reported by WP check plugin
+
+0.5:
+   - Add support for multi-language sites with Polylang
+   - fix: don't store too much info
+   - add swagger file
+
+0.4:
+   - option/choice-id discovery on GET /accommodations/{id}
+   - fix: uninstall should remove tables
+   - fix: unknown accommodation ids are 404, not 500
+
+0.3:
+   - self-documenting argument schemas in the REST index
+   - security enhancements
+
+0.2: 
+  - Add POST quotes, POST reservations
+
+0.1: 
+  - Inital version, only some GET operations
+  

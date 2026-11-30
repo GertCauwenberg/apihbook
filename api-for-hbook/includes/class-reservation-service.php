@@ -122,8 +122,10 @@ final class ReservationService
         try {
             $snapshot = $this->calculator->quote($request);
         } catch (InvalidArgumentException $error) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
             throw new BookingException('malformed_option', $error->getMessage(), 422);
         } catch (RuntimeException $error) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
             throw new BookingException('unpriceable', $error->getMessage(), 422);
         }
 
@@ -229,6 +231,7 @@ final class ReservationService
                 'validation_failed',
                 'Guest details are invalid.',
                 400,
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Validation details are data in a JSON-encoded REST error response, never HTML.
                 ['details' => $guestErrors]
             );
         }
@@ -331,9 +334,11 @@ final class ReservationService
             $current = $this->calculator->quote($request);
         } catch (InvalidArgumentException $error) {
             $this->idempotency->release($clientId, $idempotencyKey);
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
             throw new BookingException('malformed_option', $error->getMessage(), 422);
         } catch (RuntimeException $error) {
             $this->idempotency->release($clientId, $idempotencyKey);
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Message is data in a JSON-encoded REST error response, never HTML.
             throw new BookingException('unpriceable', $error->getMessage(), 422);
         }
         // Test seam: the post-create discrepancy edge (§8.4) exists precisely
@@ -351,6 +356,7 @@ final class ReservationService
                 'quote_id' => $quoteId,
                 'fields' => $diff,
             ]);
+            // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Drift totals are data in a JSON-encoded REST error response, never HTML.
             throw new BookingException(
                 'price_drift',
                 'Quoted totals changed since the quote was issued; re-approval is required.',
@@ -361,6 +367,7 @@ final class ReservationService
                     'actual' => $this->totalsOf($current),
                 ]
             );
+            // phpcs:enable
         }
 
         // Re-resolve the pre-validated coupon id for the handler payload.
@@ -617,6 +624,7 @@ final class ReservationService
                 'status' => 409,
                 'body' => $body,
             ]);
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Recorded message is replayed as data in a JSON-encoded REST error response, never HTML.
             throw new BookingException('price_discrepancy', (string) $body['message'], 409, $body);
         }
 
@@ -717,12 +725,14 @@ final class ReservationService
         $status = (int) ($recorded['status'] ?? 200);
         $body = (array) ($recorded['body'] ?? []);
         if ($status >= 400) {
+            // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Recorded envelope is replayed as data in a JSON-encoded REST error response, never HTML.
             throw new BookingException(
                 (string) ($body['code'] ?? 'booking_failed'),
                 (string) ($body['message'] ?? 'Recorded failure.'),
                 $status,
                 $body
             );
+            // phpcs:enable
         }
         return ['status' => $status, 'body' => $body];
     }
