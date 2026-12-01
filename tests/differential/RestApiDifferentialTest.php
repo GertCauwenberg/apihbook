@@ -99,7 +99,8 @@ final class RestApiDifferentialTest extends TestCase
 
     public function testMissingKeyIsRejectedWith401(): void
     {
-        $error = $this->errorFrom($this->call('GET', '/accommodations'));
+        // /price stays behind the read scope; the catalog is public.
+        $error = $this->errorFrom($this->call('POST', '/price'));
         $this->assertNotNull($error);
         $this->assertSame('hbook_ai_unauthorized', $error['code']);
         $this->assertSame(401, $error['status']);
@@ -107,10 +108,34 @@ final class RestApiDifferentialTest extends TestCase
 
     public function testInvalidKeyIsRejected(): void
     {
-        $error = $this->errorFrom($this->call('GET', '/accommodations', [], 'hai_bogus'));
+        $error = $this->errorFrom($this->call('POST', '/price', [], 'hai_bogus'));
         $this->assertNotNull($error);
         $this->assertSame('hbook_ai_unauthorized', $error['code']);
         $this->assertSame(401, $error['status']);
+    }
+
+    public function testCatalogIsPubliclyReadableWithoutAKey(): void
+    {
+        // Discovery crawlers and guests arrive without credentials; the
+        // catalog is already public on the site itself (via HBook's UI).
+        $list = $this->call('GET', '/accommodations');
+        $this->assertNull($this->errorFrom($list));
+        $data = (array) $list->get_data();
+        $this->assertArrayHasKey('items', $data);
+        $this->assertNotEmpty((array) $data['items']);
+
+        $single = $this->call('GET', '/accommodations/' . self::$accomId);
+        $this->assertNull($this->errorFrom($single));
+
+        $this->assertNull($this->errorFrom($this->call('GET', '/languages')));
+        $this->assertNull($this->errorFrom($this->call('GET', '/customer-fields')));
+    }
+
+    public function testPublicRoutesIgnoreInvalidKeys(): void
+    {
+        // A bad credential must not shadow public access.
+        $response = $this->call('GET', '/accommodations', [], 'hai_bogus');
+        $this->assertNull($this->errorFrom($response));
     }
 
     public function testListAccommodationsReturnsItems(): void

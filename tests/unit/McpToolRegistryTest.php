@@ -52,6 +52,8 @@ final class McpToolRegistryTest extends TestCase
 
     public function testToolsAreFilteredByKeyScopes(): void
     {
+        // Catalog tools are public (no scope required); the rest follow
+        // the key scopes exactly.
         $read = self::registry()->tools([ApiKeyAuth::SCOPE_READ]);
         $this->assertCount(8, $read);
         foreach ($read as $tool) {
@@ -59,10 +61,25 @@ final class McpToolRegistryTest extends TestCase
         }
 
         $booking = self::registry()->tools([ApiKeyAuth::SCOPE_BOOK]);
-        $this->assertSame(['create_reservation'], array_column($booking, 'name'));
+        $this->assertSame(
+            ['list_accommodations', 'get_accommodation', 'get_languages', 'get_customer_fields', 'create_reservation'],
+            array_column($booking, 'name')
+        );
 
         $quoting = self::registry()->tools([ApiKeyAuth::SCOPE_QUOTE]);
-        $this->assertSame(['create_quote', 'get_quote'], array_column($quoting, 'name'));
+        $this->assertSame(
+            ['list_accommodations', 'get_accommodation', 'get_languages', 'get_customer_fields', 'create_quote', 'get_quote'],
+            array_column($quoting, 'name')
+        );
+    }
+
+    public function testCatalogToolsNeedNoScope(): void
+    {
+        // The catalog mirrors the public REST routes: any caller sees it.
+        $this->assertSame(
+            ['list_accommodations', 'get_accommodation', 'get_languages', 'get_customer_fields'],
+            array_column(self::registry()->tools([]), 'name')
+        );
     }
 
     public function testInputSchemasAreDerivedFromTheRestArgumentSchemas(): void

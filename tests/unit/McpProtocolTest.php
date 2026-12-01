@@ -125,9 +125,52 @@ final class McpProtocolTest extends TestCase
             ['quote']
         );
         $this->assertSame(
-            ['create_quote', 'get_quote'],
+            [
+                'list_accommodations',
+                'get_accommodation',
+                'get_languages',
+                'get_customer_fields',
+                'create_quote',
+                'get_quote',
+            ],
             array_column((array) self::resultOf($response)['tools'], 'name')
         );
+    }
+
+    public function testCatalogToolsNeedNoScope(): void
+    {
+        // The catalog mirrors the public REST routes: no scope required.
+        $response = self::protocol()->handle(
+            self::body('tools/list'),
+            self::headers('tools/list'),
+            []
+        );
+        $this->assertSame(
+            ['list_accommodations', 'get_accommodation', 'get_languages', 'get_customer_fields'],
+            array_column((array) self::resultOf($response)['tools'], 'name')
+        );
+    }
+
+    public function testCatalogToolCallsNeedNoScope(): void
+    {
+        self::protocol()->handle(
+            self::body('tools/call', ['name' => 'get_languages', 'arguments' => new \stdClass()], 5),
+            self::headers('tools/call', name: 'get_languages'),
+            []
+        );
+        $this->assertSame('get_languages', self::$calls[0]['tool']);
+    }
+
+    public function testScopedToolCallsStillNeedTheirScope(): void
+    {
+        $response = self::protocol()->handle(
+            self::body('tools/call', ['name' => 'check_availability', 'arguments' => new \stdClass()]),
+            self::headers('tools/call', name: 'check_availability'),
+            ['quote']
+        );
+        $this->assertSame(400, $response['http']);
+        $this->assertSame(-32602, ((array) $response['body'])['error']['code']);
+        $this->assertEmpty(self::$calls);
     }
 
     // ------------------------------------------------------------------

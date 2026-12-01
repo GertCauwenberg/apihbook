@@ -22,7 +22,7 @@ final class McpToolRegistry
      * @return list<array{
      *     name: string,
      *     description: string,
-     *     scope: string,
+     *     scope: string|null, null = public tool (no scope required)
      *     method: string,
      *     route: string,
      *     path_params: list<string>,
@@ -38,7 +38,7 @@ final class McpToolRegistry
                 'name' => 'list_accommodations',
                 'description' => 'List the bookable accommodation types (paginated). Text fields render '
                     . 'in the requested language; language_fallback marks untranslated entries.',
-                'scope' => ApiKeyAuth::SCOPE_READ,
+                'scope' => null, // public catalog (mirrors the public REST route)
                 'method' => 'GET',
                 'route' => '/hbook-ai/v1/accommodations',
                 'path_params' => [],
@@ -50,7 +50,7 @@ final class McpToolRegistry
                 'name' => 'get_accommodation',
                 'description' => 'Get one accommodation type with its configured extras (option and '
                     . 'choice ids needed to price and book extras).',
-                'scope' => ApiKeyAuth::SCOPE_READ,
+                'scope' => null, // public catalog (mirrors the public REST route)
                 'method' => 'GET',
                 'route' => '/hbook-ai/v1/accommodations/{id}',
                 'path_params' => ['id'],
@@ -97,7 +97,7 @@ final class McpToolRegistry
                 'name' => 'get_languages',
                 'description' => 'List the languages the API accepts in the lang parameter (slugs and '
                     . 'locales) and which one is the default.',
-                'scope' => ApiKeyAuth::SCOPE_READ,
+                'scope' => null, // public discovery (mirrors the public REST route)
                 'method' => 'GET',
                 'route' => '/hbook-ai/v1/languages',
                 'path_params' => [],
@@ -109,7 +109,7 @@ final class McpToolRegistry
                 'name' => 'get_customer_fields',
                 'description' => 'Discover the configured guest form fields (ids and choices) required '
                     . 'by create_reservation.',
-                'scope' => ApiKeyAuth::SCOPE_READ,
+                'scope' => null, // public discovery (mirrors the public REST route)
                 'method' => 'GET',
                 'route' => '/hbook-ai/v1/customer-fields',
                 'path_params' => [],
@@ -186,7 +186,9 @@ final class McpToolRegistry
     {
         $tools = [];
         foreach ($this->entries() as $entry) {
-            if (!in_array($entry['scope'], $scopes, true)) {
+            // Scope-less entries are public tools (they mirror public REST
+            // routes) and are listed for every caller.
+            if ($entry['scope'] !== null && !in_array($entry['scope'], $scopes, true)) {
                 continue;
             }
             $schema = [

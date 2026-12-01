@@ -50,20 +50,9 @@ final class RequestGuard
      */
     public function authorize(WP_REST_Request $request, string $scope): bool|WP_Error
     {
-        if ($this->httpsRequired() && !\is_ssl()) {
-            return new WP_Error(
-                self::ERROR_HTTPS_REQUIRED,
-                'HTTPS is required for this API.',
-                ['status' => 403]
-            );
-        }
-
-        // Per-IP budget is charged even for unauthenticated traffic so key
-        // brute force is bounded (brief v2 §10).
-        $limits = $this->rateLimits();
-        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
-        if ($ip !== '' && !$this->limiter->hit('ip:' . $ip, (int) ($limits['ip'] ?? 240), 60)) {
-            return $this->rateLimited();
+        $transport = $this->transportGuard();
+        if ($transport !== null) {
+            return $transport;
         }
 
         $identity = $this->identify($request);
@@ -76,6 +65,39 @@ final class RequestGuard
             );
         }
 
+        $limits = $this->rateLimits();
+        $perMinute = (int) ($limits[$scope] ?? 60);
+        if (!$this->limiter->hit('key:' . $identity['id'] . ':' . $scope, $perMinute, 60)) {
+            return $this->rateLimited();
+        }
+        return true;
+    }
+
+    /**
+     * Permission callback body for public routes (the catalog): transport
+     * policy and rate limits, no credential required. A presented key that
+     * carries the scope is honored — validated and charged its own scope
+     * budget (authenticated quota). Anything else (no key, an invalid key,
+     * or a key without the scope) is treated as anonymous and draws on the
+     * per-IP budget alone.
+     */
+    public function guardPublic(WP_REST_Request $request, string $scope = ApiKeyAuth::SCOPE_READ): bool|WP_Error
+    {
+        $transport = $this->transportGuard();
+        if ($transport !== null) {
+            return $transport;
+        }
+
+        $identity = $this->identify($request);
+        if ($identity === null || !in_array($scope, $identity['scopes'], true)) {
+            // Anonymous on this route (no key, bad key, or a key without
+            // the scope): do not memoize — clientId() must not resolve to
+            // an identity the route never accepted.
+            return true;
+        }
+        $this->identity = $identity;
+
+        $limits = $this->rateLimits();
         $perMinute = (int) ($limits[$scope] ?? 60);
         if (!$this->limiter->hit('key:' . $identity['id'] . ':' . $scope, $perMinute, 60)) {
             return $this->rateLimited();
@@ -91,6 +113,36 @@ final class RequestGuard
      */
     public function authorizeAny(WP_REST_Request $request): bool|WP_Error
     {
+        $transport = $this->transportGuard();
+        if ($transport !== null) {
+            return $transport;
+        }
+
+        $identity = $this->identify($request);
+        $this->identity = $identity;
+        if ($identity === null) {
+            return new WP_Error(
+                self::ERROR_UNAUTHORIZED,
+                'A valid API key is required.',
+                ['status' => 401]
+            );
+        }
+
+        $limits = $this->rateLimits();
+        $perMinute = (int) ($limits['mcp'] ?? 120);
+        if (!$this->limiter->hit('key:' . $identity['id'] . ':mcp', $perMinute, 60)) {
+            return $this->rateLimited();
+        }
+        return true;
+    }
+
+    /**
+     * Shared transport policy for every permission callback: HTTPS
+     * enforcement and the per-IP budget (charged even for unauthenticated
+     * traffic so key brute force is bounded — brief v2 §10).
+     */
+    private function transportGuard(): ?WP_Error
+    {
         if ($this->httpsRequired() && !\is_ssl()) {
             return new WP_Error(
                 self::ERROR_HTTPS_REQUIRED,
@@ -104,22 +156,7 @@ final class RequestGuard
         if ($ip !== '' && !$this->limiter->hit('ip:' . $ip, (int) ($limits['ip'] ?? 240), 60)) {
             return $this->rateLimited();
         }
-
-        $identity = $this->identify($request);
-        $this->identity = $identity;
-        if ($identity === null) {
-            return new WP_Error(
-                self::ERROR_UNAUTHORIZED,
-                'A valid API key is required.',
-                ['status' => 401]
-            );
-        }
-
-        $perMinute = (int) ($limits['mcp'] ?? 120);
-        if (!$this->limiter->hit('key:' . $identity['id'] . ':mcp', $perMinute, 60)) {
-            return $this->rateLimited();
-        }
-        return true;
+        return null;
     }
 
     /**
