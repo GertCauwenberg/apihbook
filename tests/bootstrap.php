@@ -18,6 +18,13 @@ if (!defined('ABSPATH')) {
 
 // Minimal WordPress shims for code paths exercised without WordPress.
 // Mirrors wp-includes/formatting.php; skipped when real WordPress is loaded.
+if (!function_exists('wp_parse_url')) {
+    function wp_parse_url($url, $component = -1)
+    {
+        return parse_url((string) $url, $component);
+    }
+}
+
 if (!function_exists('wp_strip_all_tags')) {
     function wp_strip_all_tags(string $string, bool $remove_breaks = false): string
     {
