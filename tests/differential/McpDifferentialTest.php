@@ -164,11 +164,27 @@ final class McpDifferentialTest extends TestCase
 
     public function testListsOnlyToolsTheKeyGrants(): void
     {
+        // Catalog tools need no scope (mirroring the public REST routes);
+        // everything else follows the key scopes.
         $result = $this->resultOf($this->mcp('tools/list', key: self::$quoteKey));
         $this->assertSame(
-            ['create_quote', 'get_quote'],
+            [
+                'list_accommodations',
+                'get_accommodation',
+                'get_languages',
+                'get_customer_fields',
+                'create_quote',
+                'get_quote',
+            ],
             array_column((array) $result['tools'], 'name')
         );
+    }
+
+    public function testCatalogToolCallsWorkForAnyValidKey(): void
+    {
+        $response = $this->toolCall('list_accommodations', [], key: self::$quoteKey);
+        $result = $this->resultOf($response);
+        $this->assertFalse($result['isError']);
     }
 
     // ------------------------------------------------------------------

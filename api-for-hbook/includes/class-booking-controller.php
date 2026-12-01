@@ -7,7 +7,7 @@
  *   GET  /quotes/{id}                     scope quote
  *   POST /reservations                    scope book
  *   GET  /reservations/{reference}        scope read + reservation access token
- *   GET  /customer-fields                 scope read
+ *   GET  /customer-fields                 public (guest fields the booking needs)
  *
  * All safety enforcement (quote binding, guest approval, idempotency, drift
  * guard, rate limits) lives server-side in ReservationService / RequestGuard
@@ -79,7 +79,7 @@ final class BookingController
             [
                 'methods' => 'GET',
                 'callback' => [$this, 'customerFields'],
-                'permission_callback' => fn (WP_REST_Request $r) => $this->guard->authorize($r, ApiKeyAuth::SCOPE_READ),
+                'permission_callback' => fn (WP_REST_Request $r) => $this->guard->guardPublic($r),
                 'args' => [],
             ],
         ]);

@@ -61,7 +61,7 @@ final class RestController
             [
                 'methods' => 'GET',
                 'callback' => [$this, 'listAccommodations'],
-                'permission_callback' => [$this, 'requireRead'],
+                'permission_callback' => [$this, 'requirePublic'],
                 'args' => array_merge(self::paginationArgs(), self::langArg()),
             ],
         ]);
@@ -69,7 +69,7 @@ final class RestController
             [
                 'methods' => 'GET',
                 'callback' => [$this, 'getAccommodation'],
-                'permission_callback' => [$this, 'requireRead'],
+                'permission_callback' => [$this, 'requirePublic'],
                 'args' => array_merge(self::accommodationIdArgs(), self::langArg()),
             ],
         ]);
@@ -101,7 +101,7 @@ final class RestController
             [
                 'methods' => 'GET',
                 'callback' => [$this, 'listLanguages'],
-                'permission_callback' => [$this, 'requireRead'],
+                'permission_callback' => [$this, 'requirePublic'],
                 'args' => [],
             ],
         ]);
@@ -283,6 +283,16 @@ final class RestController
         // Shared guard: HTTPS policy, read scope, per-key/per-IP rate limits
         // (brief v2 §6, §10).
         return $this->guard->authorize($request, ApiKeyAuth::SCOPE_READ);
+    }
+
+    /**
+     * Catalog routes are public (they mirror what HBook's own booking UI
+     * shows anonymous visitors). The guard's transport policy and rate
+     * limits still apply; a presented key is honored for its own quota.
+     */
+    public function requirePublic(WP_REST_Request $request): bool|WP_Error
+    {
+        return $this->guard->guardPublic($request);
     }
 
     // ------------------------------------------------------------------

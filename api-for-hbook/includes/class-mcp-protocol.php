@@ -279,7 +279,8 @@ final class McpProtocol
         }
 
         $entry = $this->registry->find($name);
-        if ($entry === null || !in_array($entry['scope'], $scopes, true)) {
+        $needsScope = $entry !== null && $entry['scope'] !== null;
+        if ($entry === null || ($needsScope && !in_array($entry['scope'], $scopes, true))) {
             // Scope-hidden tools are simply unknown to this caller.
             return $this->failure(
                 $message['id'],
