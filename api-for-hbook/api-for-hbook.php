@@ -2,7 +2,7 @@
 /**
  * Plugin Name: API for HBook
  * Description: AI-facing REST API over HBook — availability, pricing, quotes and quote-committed reservation creation.
- * Version: 0.8.0
+ * Version: 0.9.0
  * Requires PHP: 8.0
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -81,6 +81,9 @@ add_action(\HBookAiApi\Schema::CRON_HOOK, static function (): void {
     \HBookAiApi\Schema::purgeExpired();
 });
 
+// OAuth configuration (Settings > API for HBook).
+\HBookAiApi\OAuthSettings::register();
+
 // Plugin tables (idempotent; activation runs it too).
 register_activation_hook(__FILE__, static function (): void {
     \HBookAiApi\Schema::install();
@@ -112,18 +115,22 @@ add_action('plugins_loaded', static function (): void {
     \HBookAiApi\Schema::installIfNeeded();
 
     add_action('rest_api_init', static function () use ($bridge): void {
+        // OAuth resource-server support (external authorization server,
+        // configured under Settings > API for HBook); resolved lazily so
+        // settings changes apply without a code reload.
+        $oauth = static fn (): ?\HBookAiApi\OAuthValidator => \HBookAiApi\OAuthSettings::validator();
         $auth = new \HBookAiApi\ApiKeyAuth();
-        $guard = new \HBookAiApi\RequestGuard($auth);
+        $guard = new \HBookAiApi\RequestGuard($auth, null, $oauth);
         $quotes = new \HBookAiApi\QuoteStore();
         $idempotency = new \HBookAiApi\IdempotencyStore();
         $captures = new \HBookAiApi\CaptureStore();
         $tokens = new \HBookAiApi\TokenStore();
         $audit = new \HBookAiApi\AuditLog();
 
-        (new \HBookAiApi\RestController($bridge, $auth))->registerRoutes();
-        (new \HBookAiApi\McpController($auth, $guard))->registerRoutes();
+        (new \HBookAiApi\RestController($bridge, $auth, $oauth))->registerRoutes();
+        (new \HBookAiApi\McpController($guard))->registerRoutes();
         (new \HBookAiApi\ArdController())->registerRoutes();
-        (new \HBookAiApi\ProtectedResourceController())->registerRoutes();
+        (new \HBookAiApi\ProtectedResourceController($guard))->registerRoutes();
 
         $service = new \HBookAiApi\ReservationService(
             $bridge,

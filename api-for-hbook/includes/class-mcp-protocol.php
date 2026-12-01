@@ -23,7 +23,7 @@ final class McpProtocol
     public const PROTOCOL_VERSION = '2026-07-28';
 
     public const SERVER_NAME = 'api-for-hbook';
-    public const SERVER_VERSION = '0.8.0';
+    public const SERVER_VERSION = '0.9.0';
 
     // MCP-allocated JSON-RPC error codes (2026-07-28 error-code policy).
     public const HEADER_MISMATCH = -32020;

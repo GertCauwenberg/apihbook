@@ -104,7 +104,7 @@ final class ArdController
         $file = dirname(__DIR__) . '/' . self::OPENAPI_FILE;
         $doc = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
         if (!is_array($doc)) {
-            return new WP_Error('openapi_unavailable', 'The OpenAPI document is not available.', ['status' => 404]);
+            return new WP_Error('openapi_unavailable', 'The OpenAPI document is not available.', ['status' => 404, 'details' => []]);
         }
         return new WP_REST_Response($doc, 200, [
             'Access-Control-Allow-Origin' => '*',

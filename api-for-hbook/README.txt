@@ -2,7 +2,7 @@
 Contributors: gertc
 Requires at least: 7.0.0
 Tested up to: 7.1
-Stable tag: 0.8.0
+Stable tag: 0.9.0
 Requires PHP: 8.0
 License: GPL v2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -13,7 +13,7 @@ MCP server and REST API for the HBook booking plugin — availability, pricing, 
 == Description ==
 If you are already using the HBook plugin from Maestrel, this plugin will add a REST API and an MCP server to your website. Having this allows you - or others - to check availabiltiy, get a price quote or even book your accomodation automatically. Having an API is a first step towards an AI-agent friendly booking system.
 
-The plugin tries to be as light as possible, all the information about your accomodation, prices and availability is provided by HBook itself. The plugin doesn\'t even have any settings of its own.
+The plugin tries to be as light as possible, all the information about your accomodation, prices and availability is provided by HBook itself. Its only setting is the optional OAuth authorization server (Settings > API for HBook), which lets guests book through their own AI agents without an API key.
 
 If you don\'t specify a language, the plugin will return information in the default language of your website. If you do, the plugin will try to use the Polylang plugin to retrieve information in the requested language. The supported languages are listed by `GET /hbook-ai/v1/languages`.
 
@@ -43,9 +43,18 @@ Every 401 answers with a `WWW-Authenticate: Bearer resource_metadata=...`
 challenge pointing at the RFC 9728 protected-resource metadata
 (`GET /hbook-ai/v1/oauth-protected-resource.json`; with pretty permalinks
 also `/.well-known/oauth-protected-resource[/wp-json/hbook-ai/v1[/mcp]]`).
-That document is where OAuth clients will find the authorization servers
-for this API — none are configured yet, since API keys are the credential
-today.
+
+== OAuth ==
+
+Besides API keys, the API accepts OAuth access tokens (RS256 JWTs) from an
+external authorization server (Auth0 and friends) — configured under
+Settings > API for HBook with an issuer URL and an audience. That is what
+lets guests book through their own AI agents without an API key: the agent
+authenticates the guest with the authorization server and presents the
+resulting token. Tokens must carry this API's audience and the `read`,
+`quote` and/or `book` scopes; the same scopes gate the endpoints and the
+MCP tool visibility. Quotes and idempotency keys bind to an opaque
+(agent, guest) identity — never to emails or other personal data.
 
 == REST API ==
 
@@ -72,6 +81,10 @@ The maintainer of this plugin is in no way associated with Maestrel. The plugin 
 As simple as it gets - import the plugin in your wordpress site, activate it, and that\'s it. Just one caveat: you have to install and activate the HBook plugin before this one.
 
 == Changelog ==
+0.9:
+   - OAuth resource-server support: accept RS256 access tokens from a configured authorization server (Settings > API for HBook)
+   - Discovery metadata advertises the configured issuer; discovery endpoints obey the HTTPS policy
+
 0.8:
    - Public catalog endpoints (accommodations, languages, customer-fields) — no key required
    - OAuth discovery: RFC 9728 protected-resource metadata and WWW-Authenticate challenges on 401s
