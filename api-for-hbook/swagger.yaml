@@ -13,19 +13,29 @@ info:
 
     ## Authentication
 
-    Bearer API keys (`Authorization: Bearer hai_...`), issued and revoked via
-    WP-CLI (`wp hbook-ai-key create|revoke`). Every key carries one or more
+    The catalog (`GET /accommodations`, `GET /accommodations/{id}`,
+    `GET /languages`, `GET /customer-fields`) is public — no credential
+    required. Everything else takes Bearer API keys
+    (`Authorization: Bearer hai_...`), issued and revoked via WP-CLI
+    (`wp hbook-ai-key create|revoke`). Every key carries one or more
     scopes:
 
     | Scope   | Grants                                                            |
     |---------|-------------------------------------------------------------------|
-    | `read`  | catalog, availability, price, coupons, customer-fields, languages, reservation read-back |
+    | `read`  | availability, price, coupons, reservation read-back               |
     | `quote` | `POST /quotes`, `GET /quotes/{id}`                                |
     | `book`  | `POST /reservations`                                              |
 
     A **client label** groups several keys under one identity: quotes and
     idempotency keys bind to the client, not to individual keys. HTTPS is
     required (403 `https_required`) outside local/development environments.
+
+    Every 401 answers with `WWW-Authenticate: Bearer
+    resource_metadata="..."` pointing at the RFC 9728 protected-resource
+    metadata (`GET /hbook-ai/v1/oauth-protected-resource.json`, or the
+    `/.well-known/oauth-protected-resource` lookup), which advertises the
+    authorization servers OAuth clients should use — empty until an issuer
+    is configured, since API keys are the credential today.
 
     ## Rate limits
 
@@ -109,7 +119,9 @@ paths:
     get:
       tags: [Catalog]
       summary: List accommodation types
+      description: Public catalog route — no credential required (a presented API key is honored for its own rate-limit budget).
       operationId: listAccommodations
+      security: []
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
@@ -144,8 +156,6 @@ paths:
                       type: string
         "400":
           $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "429":
@@ -157,7 +167,9 @@ paths:
     get:
       tags: [Catalog]
       summary: Get one accommodation type (with configured extras)
+      description: Public catalog route — no credential required.
       operationId: getAccommodation
+      security: []
       parameters:
         - name: id
           in: path
@@ -178,8 +190,6 @@ paths:
                 $ref: "#/components/schemas/AccommodationDetail"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -696,8 +706,11 @@ paths:
       description: |
         HBook's configured customer and additional-booking-info form fields,
         as enforced on `POST /reservations`. Field ids in `guest.fields` and
-        `guest.additional_info` must come from this endpoint.
+        `guest.additional_info` must come from this endpoint. Public — no
+        credential required (the fields are shown on the site's own booking
+        form).
       operationId: getCustomerFields
+      security: []
       responses:
         "200":
           description: Configured field schema.
@@ -705,8 +718,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CustomerFields"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "429":
@@ -722,8 +733,10 @@ paths:
         The active languages the `lang` parameter accepts — Polylang / WPML
         shaped identically, or the single site language without a multilingual
         plugin. Slugs and locales both resolve (see the `lang` parameter);
-        requests without `lang` use the default language.
+        requests without `lang` use the default language. Public — no
+        credential required.
       operationId: getLanguages
+      security: []
       responses:
         "200":
           description: Active languages and the `lang` vocabulary.
@@ -731,8 +744,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Languages"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "429":
@@ -874,6 +885,46 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /hbook-ai/v1/oauth-protected-resource.json:
+    get:
+      tags: [Discovery]
+      summary: OAuth protected-resource metadata (RFC 9728)
+      description: |
+        Where this API's authorization lives: the document every 401's
+        `WWW-Authenticate: Bearer resource_metadata="..."` challenge points
+        at. Lists the `authorization_servers` OAuth clients should use
+        (empty until an issuer is configured — API keys are the credential
+        today), the `scopes_supported` (`read`, `quote`, `book`) and that
+        Bearer tokens travel in the `Authorization` header. Public — no API
+        key. Where pretty permalinks are enabled the same documents are
+        served at `/.well-known/oauth-protected-resource[/wp-json/hbook-ai/v1[/mcp]]`
+        (one document per resource identifier, RFC 9728 §3.1), with
+        `Access-Control-Allow-Origin: *`.
+      operationId: getProtectedResourceMetadata
+      security: []
+      parameters:
+        - name: resource
+          in: query
+          description: |
+            Resource identifier to describe (RFC 8707). Default: the REST
+            API itself. Recognized values: the API base URL and the MCP
+            endpoint URL (`{site}/wp-json/hbook-ai/v1/mcp`).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The protected-resource metadata document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProtectedResourceMetadata"
+        "404":
+          description: "`code: not_found` — unknown resource identifier."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
 
   securitySchemes:
@@ -945,7 +996,9 @@ components:
     Unauthorized:
       description: |
         `hbook_ai_unauthorized` — missing, invalid or revoked API key, or the
-        key lacks the required scope (`read`, `quote` or `book`).
+        key lacks the required scope (`read`, `quote` or `book`). Always
+        carries `WWW-Authenticate: Bearer resource_metadata="..."` pointing
+        at the RFC 9728 protected-resource metadata.
       content:
         application/json:
           schema:
@@ -1880,3 +1933,29 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ArdEntry"
+
+    ProtectedResourceMetadata:
+      type: object
+      description: The /.well-known/oauth-protected-resource document (RFC 9728).
+      required: [resource, authorization_servers, scopes_supported, bearer_methods_supported]
+      properties:
+        resource:
+          type: string
+          description: The protected resource's canonical identifier (RFC 8707).
+        authorization_servers:
+          type: array
+          description: |
+            OAuth authorization server issuer URLs (RFC 8414). Empty until an
+            issuer is configured — API keys are the credential today.
+          items:
+            type: string
+        scopes_supported:
+          type: array
+          items:
+            type: string
+          description: Scopes this resource understands (`read`, `quote`, `book`).
+        bearer_methods_supported:
+          type: array
+          items:
+            type: string
+          description: "How tokens travel — `header` (`Authorization: Bearer ...`)."

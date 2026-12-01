@@ -46,29 +46,34 @@ add_filter('locale', static function (string $locale): string {
 }, 100); // after Polylang's own locale filter (priority 20)
 
 
-// Agentic discovery (ARD): /.well-known/ard.json is front-end routing, not
-// REST — rewrite rule + query var + an early template_redirect responder.
+// Agentic discovery (ARD) and OAuth discovery (RFC 9728 protected
+// resource metadata): /.well-known/... is front-end routing, not REST —
+// rewrite rules + query vars + early template_redirect responders.
 add_action('init', static function (): void {
     \HBookAiApi\ArdController::registerRewriteRules();
+    \HBookAiApi\ProtectedResourceController::registerRewriteRules();
 });
-// The rule is persisted in the rewrite_rules option, which activation
+// The rules are persisted in the rewrite_rules option, which activation
 // flushes — but plugin *updates* fire no activation hook. Self-heal once
-// per version on admin requests so the well-known path survives upgrades.
+// per version on admin requests so the well-known paths survive upgrades.
 add_action('admin_init', static function (): void {
     $rulesVersion = (string) \get_option('hbook_ai_rules_version');
     if ($rulesVersion === \HBookAiApi\McpProtocol::SERVER_VERSION) {
         return;
     }
     \HBookAiApi\ArdController::registerRewriteRules();
+    \HBookAiApi\ProtectedResourceController::registerRewriteRules();
     \flush_rewrite_rules();
     \update_option('hbook_ai_rules_version', \HBookAiApi\McpProtocol::SERVER_VERSION, false);
 });
 add_filter('query_vars', static function (array $vars): array {
     $vars[] = \HBookAiApi\ArdController::WELL_KNOWN_VAR;
+    $vars[] = \HBookAiApi\ProtectedResourceController::WELL_KNOWN_VAR;
     return $vars;
 });
 add_action('template_redirect', static function (): void {
     (new \HBookAiApi\ArdController())->serveWellKnown();
+    (new \HBookAiApi\ProtectedResourceController())->serveWellKnown();
 }, 1); // before redirect_canonical
 
 // TTL cleanup for quotes/idempotency/rate windows .
@@ -79,8 +84,9 @@ add_action(\HBookAiApi\Schema::CRON_HOOK, static function (): void {
 // Plugin tables (idempotent; activation runs it too).
 register_activation_hook(__FILE__, static function (): void {
     \HBookAiApi\Schema::install();
-    // The ARD well-known rewrite is stored in the rewrite_rules option.
+    // The /.well-known rewrites are stored in the rewrite_rules option.
     \HBookAiApi\ArdController::registerRewriteRules();
+    \HBookAiApi\ProtectedResourceController::registerRewriteRules();
     \flush_rewrite_rules();
 });
 
@@ -117,6 +123,7 @@ add_action('plugins_loaded', static function (): void {
         (new \HBookAiApi\RestController($bridge, $auth))->registerRoutes();
         (new \HBookAiApi\McpController($auth, $guard))->registerRoutes();
         (new \HBookAiApi\ArdController())->registerRoutes();
+        (new \HBookAiApi\ProtectedResourceController())->registerRoutes();
 
         $service = new \HBookAiApi\ReservationService(
             $bridge,

@@ -23,18 +23,29 @@ Besides the REST API, the plugin exposes the same functionality as an MCP server
 
 == Authentication ==
 
-Bearer API keys (`Authorization: Bearer hai_...`), issued and revoked via
+The catalog (`GET /accommodations`, `GET /accommodations/{id}`,
+`GET /languages`, `GET /customer-fields`) is public — no credential
+required. Everything else takes Bearer API keys
+(`Authorization: Bearer hai_...`), issued and revoked via
 WP-CLI (`wp hbook-ai-key create|revoke`). Every key carries one or more
 scopes:
 
 | Scope   | Grants                                                            |
 |---------|-------------------------------------------------------------------|
-| `read`  | catalog, availability, price, coupons, customer-fields, reservation read-back |
+| `read`  | availability, price, coupons, reservation read-back               |
 | `quote` | `POST /quotes`, `GET /quotes/{id}`                                |
 | `book`  | `POST /reservations`                                              |
 
 A **client label** groups several keys under one identity: quotes and
 idempotency keys bind to the client, not to individual keys.
+
+Every 401 answers with a `WWW-Authenticate: Bearer resource_metadata=...`
+challenge pointing at the RFC 9728 protected-resource metadata
+(`GET /hbook-ai/v1/oauth-protected-resource.json`; with pretty permalinks
+also `/.well-known/oauth-protected-resource[/wp-json/hbook-ai/v1[/mcp]]`).
+That document is where OAuth clients will find the authorization servers
+for this API — none are configured yet, since API keys are the credential
+today.
 
 == REST API ==
 

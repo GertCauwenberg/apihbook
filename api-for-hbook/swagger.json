@@ -3,7 +3,7 @@
   "info": {
     "title": "API for HBook",
     "version": "0.7.0",
-    "description": "AI-facing REST API for the HBook booking plugin — accommodation catalog,\navailability, pricing, coupons, quote-committed reservation creation and\nreservation read-back.\n\nAll routes live under the `hbook-ai/v1` namespace on the WordPress REST\nAPI (`{site}/wp-json`).\n\n## Authentication\n\nBearer API keys (`Authorization: Bearer hai_...`), issued and revoked via\nWP-CLI (`wp hbook-ai-key create|revoke`). Every key carries one or more\nscopes:\n\n| Scope   | Grants                                                            |\n|---------|-------------------------------------------------------------------|\n| `read`  | catalog, availability, price, coupons, customer-fields, languages, reservation read-back |\n| `quote` | `POST /quotes`, `GET /quotes/{id}`                                |\n| `book`  | `POST /reservations`                                              |\n\nA **client label** groups several keys under one identity: quotes and\nidempotency keys bind to the client, not to individual keys. HTTPS is\nrequired (403 `https_required`) outside local/development environments.\n\n## Rate limits\n\nFixed 60-second windows: `read` 120/min, `quote` 10/min, `book` 5/min per\nkey and scope, plus 240/min per IP (charged even for unauthenticated\nrequests). Exceeding a window returns 429 `rate_limited`\n(`data.retry_after`, seconds).\n\n## Error model\n\nEvery error is the WordPress `WP_Error` envelope:\n\n```json\n{\n  \"code\": \"<stable_id>\",\n  \"message\": \"Human-readable message.\",\n  \"data\": { \"status\": 400, \"details\": [\"<stable_id>\", ...] }\n}\n```\n\nThe stable machine-readable contract is `code` plus `data.details[]`\nentries. Validation failures use `code: validation_failed` with per-field\ncodes in `data.details[]`; business-rule failures carry their own `code`.\nRich payloads (drift totals, allowed languages, retry hints) ride along in\n`data`. Errors never leak customer or reservation data.\n\n## Booking flow (quote → commit)\n\n1. `POST /quotes` — issue an expiring (20 min TTL), single-use quote bound\n   to the authenticated client.\n2. Present the quote totals to the guest and obtain explicit approval.\n3. `POST /reservations` — commit with `quote_id`, a client-chosen\n   `idempotency_key`, `guest_approved: true` and validated `guest` details.\n\nSafety is enforced server-side: quote binding and lifecycle, guest\napproval, idempotent retries (safe to retry with the same key; a different\npayload on the same key is a 409), a pre-create price-drift guard\n(re-approval required on change) and unknown-outcome recovery. Quote and\npricing totals are computed with HBook's own pricing primitives.\n\n## MCP & agentic discovery\n\nThe same surface is exposed to agents over the Model Context Protocol\n(`POST /hbook-ai/v1/mcp`, protocol revision 2026-07-28, streamable HTTP,\nstateless) with one tool per endpoint. Tool calls dispatch onto these\nREST routes: identical keys, scopes, rate limits and error envelopes.\nThe site's agentic resources are advertised per the ARD spec at\n`/.well-known/ard.json` (REST fallback `GET /hbook-ai/v1/ard.json`);\nthis document is served at `GET /hbook-ai/v1/openapi.json`.\n",
+    "description": "AI-facing REST API for the HBook booking plugin — accommodation catalog,\navailability, pricing, coupons, quote-committed reservation creation and\nreservation read-back.\n\nAll routes live under the `hbook-ai/v1` namespace on the WordPress REST\nAPI (`{site}/wp-json`).\n\n## Authentication\n\nThe catalog (`GET /accommodations`, `GET /accommodations/{id}`,\n`GET /languages`, `GET /customer-fields`) is public — no credential\nrequired. Everything else takes Bearer API keys\n(`Authorization: Bearer hai_...`), issued and revoked via WP-CLI\n(`wp hbook-ai-key create|revoke`). Every key carries one or more\nscopes:\n\n| Scope   | Grants                                                            |\n|---------|-------------------------------------------------------------------|\n| `read`  | availability, price, coupons, reservation read-back               |\n| `quote` | `POST /quotes`, `GET /quotes/{id}`                                |\n| `book`  | `POST /reservations`                                              |\n\nA **client label** groups several keys under one identity: quotes and\nidempotency keys bind to the client, not to individual keys. HTTPS is\nrequired (403 `https_required`) outside local/development environments.\n\nEvery 401 answers with `WWW-Authenticate: Bearer\nresource_metadata=\"...\"` pointing at the RFC 9728 protected-resource\nmetadata (`GET /hbook-ai/v1/oauth-protected-resource.json`, or the\n`/.well-known/oauth-protected-resource` lookup), which advertises the\nauthorization servers OAuth clients should use — empty until an issuer\nis configured, since API keys are the credential today.\n\n## Rate limits\n\nFixed 60-second windows: `read` 120/min, `quote` 10/min, `book` 5/min per\nkey and scope, plus 240/min per IP (charged even for unauthenticated\nrequests). Exceeding a window returns 429 `rate_limited`\n(`data.retry_after`, seconds).\n\n## Error model\n\nEvery error is the WordPress `WP_Error` envelope:\n\n```json\n{\n  \"code\": \"<stable_id>\",\n  \"message\": \"Human-readable message.\",\n  \"data\": { \"status\": 400, \"details\": [\"<stable_id>\", ...] }\n}\n```\n\nThe stable machine-readable contract is `code` plus `data.details[]`\nentries. Validation failures use `code: validation_failed` with per-field\ncodes in `data.details[]`; business-rule failures carry their own `code`.\nRich payloads (drift totals, allowed languages, retry hints) ride along in\n`data`. Errors never leak customer or reservation data.\n\n## Booking flow (quote → commit)\n\n1. `POST /quotes` — issue an expiring (20 min TTL), single-use quote bound\n   to the authenticated client.\n2. Present the quote totals to the guest and obtain explicit approval.\n3. `POST /reservations` — commit with `quote_id`, a client-chosen\n   `idempotency_key`, `guest_approved: true` and validated `guest` details.\n\nSafety is enforced server-side: quote binding and lifecycle, guest\napproval, idempotent retries (safe to retry with the same key; a different\npayload on the same key is a 409), a pre-create price-drift guard\n(re-approval required on change) and unknown-outcome recovery. Quote and\npricing totals are computed with HBook's own pricing primitives.\n\n## MCP & agentic discovery\n\nThe same surface is exposed to agents over the Model Context Protocol\n(`POST /hbook-ai/v1/mcp`, protocol revision 2026-07-28, streamable HTTP,\nstateless) with one tool per endpoint. Tool calls dispatch onto these\nREST routes: identical keys, scopes, rate limits and error envelopes.\nThe site's agentic resources are advertised per the ARD spec at\n`/.well-known/ard.json` (REST fallback `GET /hbook-ai/v1/ard.json`);\nthis document is served at `GET /hbook-ai/v1/openapi.json`.\n",
     "license": {
       "name": "GPL-2.0-or-later",
       "url": "https://www.gnu.org/licenses/gpl-2.0.html"
@@ -59,7 +59,9 @@
           "Catalog"
         ],
         "summary": "List accommodation types",
+        "description": "Public catalog route — no credential required (a presented API key is honored for its own rate-limit budget).",
         "operationId": "listAccommodations",
+        "security": [],
         "parameters": [
           {
             "$ref": "#/components/parameters/Page"
@@ -122,9 +124,6 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
@@ -143,7 +142,9 @@
           "Catalog"
         ],
         "summary": "Get one accommodation type (with configured extras)",
+        "description": "Public catalog route — no credential required.",
         "operationId": "getAccommodation",
+        "security": [],
         "parameters": [
           {
             "name": "id",
@@ -172,9 +173,6 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -864,8 +862,9 @@
           "Discovery"
         ],
         "summary": "Guest form-field schema discovery",
-        "description": "HBook's configured customer and additional-booking-info form fields,\nas enforced on `POST /reservations`. Field ids in `guest.fields` and\n`guest.additional_info` must come from this endpoint.\n",
+        "description": "HBook's configured customer and additional-booking-info form fields,\nas enforced on `POST /reservations`. Field ids in `guest.fields` and\n`guest.additional_info` must come from this endpoint. Public — no\ncredential required (the fields are shown on the site's own booking\nform).\n",
         "operationId": "getCustomerFields",
+        "security": [],
         "responses": {
           "200": {
             "description": "Configured field schema.",
@@ -876,9 +875,6 @@
                 }
               }
             }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -898,8 +894,9 @@
           "Discovery"
         ],
         "summary": "Supported-language discovery",
-        "description": "The active languages the `lang` parameter accepts — Polylang / WPML\nshaped identically, or the single site language without a multilingual\nplugin. Slugs and locales both resolve (see the `lang` parameter);\nrequests without `lang` use the default language.\n",
+        "description": "The active languages the `lang` parameter accepts — Polylang / WPML\nshaped identically, or the single site language without a multilingual\nplugin. Slugs and locales both resolve (see the `lang` parameter);\nrequests without `lang` use the default language. Public — no\ncredential required.\n",
         "operationId": "getLanguages",
+        "security": [],
         "responses": {
           "200": {
             "description": "Active languages and the `lang` vocabulary.",
@@ -910,9 +907,6 @@
                 }
               }
             }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -1110,6 +1104,49 @@
           }
         }
       }
+    },
+    "/hbook-ai/v1/oauth-protected-resource.json": {
+      "get": {
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "OAuth protected-resource metadata (RFC 9728)",
+        "description": "Where this API's authorization lives: the document every 401's\n`WWW-Authenticate: Bearer resource_metadata=\"...\"` challenge points\nat. Lists the `authorization_servers` OAuth clients should use\n(empty until an issuer is configured — API keys are the credential\ntoday), the `scopes_supported` (`read`, `quote`, `book`) and that\nBearer tokens travel in the `Authorization` header. Public — no API\nkey. Where pretty permalinks are enabled the same documents are\nserved at `/.well-known/oauth-protected-resource[/wp-json/hbook-ai/v1[/mcp]]`\n(one document per resource identifier, RFC 9728 §3.1), with\n`Access-Control-Allow-Origin: *`.\n",
+        "operationId": "getProtectedResourceMetadata",
+        "security": [],
+        "parameters": [
+          {
+            "name": "resource",
+            "in": "query",
+            "description": "Resource identifier to describe (RFC 8707). Default: the REST\nAPI itself. Recognized values: the API base URL and the MCP\nendpoint URL (`{site}/wp-json/hbook-ai/v1/mcp`).\n",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The protected-resource metadata document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtectedResourceMetadata"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`code: not_found` — unknown resource identifier.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1194,7 +1231,7 @@
         }
       },
       "Unauthorized": {
-        "description": "`hbook_ai_unauthorized` — missing, invalid or revoked API key, or the\nkey lacks the required scope (`read`, `quote` or `book`).\n",
+        "description": "`hbook_ai_unauthorized` — missing, invalid or revoked API key, or the\nkey lacks the required scope (`read`, `quote` or `book`). Always\ncarries `WWW-Authenticate: Bearer resource_metadata=\"...\"` pointing\nat the RFC 9728 protected-resource metadata.\n",
         "content": {
           "application/json": {
             "schema": {
@@ -2613,6 +2650,43 @@
             "items": {
               "$ref": "#/components/schemas/ArdEntry"
             }
+          }
+        }
+      },
+      "ProtectedResourceMetadata": {
+        "type": "object",
+        "description": "The /.well-known/oauth-protected-resource document (RFC 9728).",
+        "required": [
+          "resource",
+          "authorization_servers",
+          "scopes_supported",
+          "bearer_methods_supported"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "description": "The protected resource's canonical identifier (RFC 8707)."
+          },
+          "authorization_servers": {
+            "type": "array",
+            "description": "OAuth authorization server issuer URLs (RFC 8414). Empty until an\nissuer is configured — API keys are the credential today.\n",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scopes_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Scopes this resource understands (`read`, `quote`, `book`)."
+          },
+          "bearer_methods_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "How tokens travel — `header` (`Authorization: Bearer ...`)."
           }
         }
       }
