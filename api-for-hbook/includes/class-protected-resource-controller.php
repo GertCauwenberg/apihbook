@@ -222,18 +222,24 @@ final class ProtectedResourceController
     /**
      * The authorization servers for this resource: the configured issuer
      * (OAuthSettings) by default — the filter may replace or extend the
-     * list. Empty until an issuer is configured: the plugin validates API
-     * keys itself either way and becomes an OAuth resource server only for
-     * tokens from a listed issuer.
+     * list. Empty, filter included, unless OAuth is fully configured
+     * (enabled, issuer and audience — OAuthSettings::isConfigured(), the
+     * same gate token validation uses): advertising an issuer while every
+     * token is refused sends clients through a sign-in that can never
+     * succeed. Note that only the configured issuer's tokens are ever
+     * validated; servers the filter adds are advertised, not trusted. The
+     * plugin validates API keys itself either way.
      *
      * @return list<string>
      */
     private function authorizationServers(): array
     {
-        $configured = OAuthSettings::config()['issuer'];
-        $base = $configured !== '' ? [$configured] : [];
+        $config = OAuthSettings::config();
+        if (!OAuthSettings::isConfigured($config)) {
+            return [];
+        }
         $servers = [];
-        foreach ((array) \apply_filters('hbook_ai_authorization_servers', $base) as $server) {
+        foreach ((array) \apply_filters('hbook_ai_authorization_servers', [$config['issuer']]) as $server) {
             if (!is_string($server)) {
                 continue;
             }

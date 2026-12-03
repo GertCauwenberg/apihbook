@@ -10,7 +10,8 @@
  * Jwt (RS256 only); key conversion in Jwks; claim policy here:
  *
  *   iss  must match the configured issuer (trailing slash tolerated)
- *   aud  must contain the configured audience (RFC 8707 resource)
+ *   aud  must contain one of the accepted audiences (RFC 8707 resource:
+ *        the configured audience and this API's own resource URLs)
  *   exp  required, with CLOCK_SKEW leeway; iat rejected when far future
  *   sub  the guest; cid/azp the agent (CIMD URL or client id)
  *
@@ -37,7 +38,9 @@ final class OAuthValidator
     public const CLOCK_SKEW = 60;
 
     private string $issuer;
-    private string $audience;
+
+    /** @var list<string> any one of these in aud is accepted */
+    private array $audiences;
 
     /** @var callable(): ?array JWKS document (or null when unavailable) */
     private $jwks;
@@ -45,10 +48,21 @@ final class OAuthValidator
     /** @var callable(string): void|null receives the reason a token was rejected */
     private $logger;
 
-    public function __construct(string $issuer, string $audience, ?callable $jwks = null, ?callable $logger = null)
+    /**
+     * @param string|list<string> $audience accepted audience(s); empty
+     *        strings are ignored, and none at all accepts no token
+     */
+    public function __construct(string $issuer, $audience, ?callable $jwks = null, ?callable $logger = null)
     {
         $this->issuer = trim($issuer);
-        $this->audience = trim($audience);
+        $audiences = [];
+        foreach ((array) $audience as $candidate) {
+            $candidate = is_string($candidate) ? trim($candidate) : '';
+            if ($candidate !== '' && !in_array($candidate, $audiences, true)) {
+                $audiences[] = $candidate;
+            }
+        }
+        $this->audiences = $audiences;
         $this->jwks = $jwks ?? static fn (): ?array => null;
         $this->logger = $logger;
     }
@@ -60,7 +74,7 @@ final class OAuthValidator
      */
     public function identify(string $token): ?array
     {
-        if ($this->issuer === '' || $this->audience === '') {
+        if ($this->issuer === '' || $this->audiences === []) {
             return $this->reject('issuer or audience not configured');
         }
         if ($token === '') {
@@ -151,8 +165,16 @@ final class OAuthValidator
         if ($issuer === '' || rtrim($issuer, '/') !== rtrim($this->issuer, '/')) {
             return $this->reject('iss is ' . self::describe($claims['iss'] ?? null) . ', expected ' . self::describe($this->issuer));
         }
-        if (!self::audienceMatches($claims['aud'] ?? null, $this->audience)) {
-            return $this->reject('aud is ' . self::describe($claims['aud'] ?? null) . ', expected ' . self::describe($this->audience));
+        $aud = $claims['aud'] ?? null;
+        $matched = false;
+        foreach ($this->audiences as $audience) {
+            if (self::audienceMatches($aud, $audience)) {
+                $matched = true;
+                break;
+            }
+        }
+        if (!$matched) {
+            return $this->reject('aud is ' . self::describe($aud) . ', expected one of ' . self::describe($this->audiences));
         }
 
         $now = time();

@@ -91,4 +91,29 @@ final class OAuthSettingsTest extends TestCase
         $clean = $this->sanitize(['issuer' => 'https://a.example', 'evil' => 'x', 'audience' => 'aud']);
         $this->assertSame(['enabled', 'issuer', 'audience'], array_keys($clean));
     }
+
+    public function testIsConfiguredRequiresEnabledIssuerAndAudience(): void
+    {
+        $full = ['enabled' => true, 'issuer' => 'https://auth.example/', 'audience' => 'https://api.example/mcp'];
+        $this->assertTrue(OAuthSettings::isConfigured($full));
+        $this->assertFalse(OAuthSettings::isConfigured(['enabled' => false] + $full));
+        $this->assertFalse(OAuthSettings::isConfigured(['issuer' => ''] + $full));
+        $this->assertFalse(OAuthSettings::isConfigured(['audience' => ''] + $full));
+    }
+
+    public function testDiscoveryUrlsFollowRfc8414AndOidc(): void
+    {
+        $this->assertSame([
+            'https://tenant.eu.auth0.com/.well-known/oauth-authorization-server',
+            'https://tenant.eu.auth0.com/.well-known/openid-configuration',
+        ], OAuthSettings::discoveryUrls('https://tenant.eu.auth0.com/'));
+
+        // RFC 8414 §3.1 inserts the well-known segment before the path.
+        $this->assertSame([
+            'https://kc.example:8443/.well-known/oauth-authorization-server/realms/x',
+            'https://kc.example:8443/realms/x/.well-known/openid-configuration',
+        ], OAuthSettings::discoveryUrls('https://kc.example:8443/realms/x/'));
+
+        $this->assertSame([], OAuthSettings::discoveryUrls('not a url'));
+    }
 }

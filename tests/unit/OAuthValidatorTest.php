@@ -322,4 +322,20 @@ final class OAuthValidatorTest extends TestCase
         $this->assertNull($validator->identify(implode('.', $parts)));
         $this->assertStringContainsString('signature verification failed', $log[0]);
     }
+
+    public function testAnyOfSeveralAudiencesIsAccepted(): void
+    {
+        $validator = new OAuthValidator(
+            self::ISSUER,
+            [self::AUDIENCE, self::AUDIENCE . '/mcp', ''],
+            fn (): ?array => $this->mint->jwks()
+        );
+        foreach ([self::AUDIENCE, self::AUDIENCE . '/mcp', ['x', self::AUDIENCE . '/mcp']] as $aud) {
+            $this->assertIsArray($validator->identify($this->mint->token($this->mint->claims(['aud' => $aud]))));
+        }
+        $this->assertNull($validator->identify($this->mint->token($this->mint->claims(['aud' => 'https://other.example/']))));
+
+        $none = new OAuthValidator(self::ISSUER, ['', ' '], fn (): ?array => $this->mint->jwks());
+        $this->assertNull($none->identify($this->mint->token($this->mint->claims())));
+    }
 }

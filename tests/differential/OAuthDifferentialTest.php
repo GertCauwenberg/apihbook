@@ -203,6 +203,28 @@ final class OAuthDifferentialTest extends TestCase
         $this->assertSame([self::ISSUER], (array) ($doc['authorization_servers'] ?? []));
     }
 
+    public function testMetadataAdvertisesNoIssuerUnlessOAuthIsFullyConfigured(): void
+    {
+        // Regression: an issuer with OAuth disabled (or no audience) was
+        // still advertised, so clients signed in and every token was then
+        // refused without being checked.
+        $incomplete = [
+            'disabled' => self::config(false),
+            'no audience' => ['enabled' => true, 'issuer' => self::ISSUER, 'audience' => ''],
+        ];
+        try {
+            foreach ($incomplete as $label => $config) {
+                \update_option(OAuthSettings::OPTION_NAME, $config);
+                $response = rest_do_request(new \WP_REST_Request('GET', '/hbook-ai/v1/oauth-protected-resource.json'));
+                $this->assertSame(200, $response->get_status(), $label);
+                $doc = (array) $response->get_data();
+                $this->assertSame([], (array) ($doc['authorization_servers'] ?? []), $label);
+            }
+        } finally {
+            \update_option(OAuthSettings::OPTION_NAME, self::config(true));
+        }
+    }
+
     public function testDiscoveryEndpointsRespectTheHttpsPolicy(): void
     {
         $enforce = static fn (): bool => true;
@@ -287,16 +309,18 @@ final class OAuthDifferentialTest extends TestCase
         }
     }
 
-    public function testJwksFetchingIsDebouncedAndNegativelyCached(): void
+    /**
+     * pre_http_request stub: discovery documents 404 (so the fetcher falls
+     * back to <issuer>/.well-known/jwks.json) and JWKS requests are counted
+     * and fail while $down is set.
+     */
+    private static function jwksStub(int &$fetched, bool &$down): callable
     {
-        // The fetcher state machine: cached reads, debounced rotation
-        // refreshes, and a negative cache that keeps an unreachable issuer
-        // from stalling workers.
-        \remove_filter('hbook_ai_oauth_jwks', [self::class, 'provideJwks']);
         $mint = self::$mint;
-        $fetched = 0;
-        $down = false;
-        $interceptor = static function () use (&$fetched, &$down, $mint) {
+        return static function ($preempt, $args, $url) use (&$fetched, &$down, $mint) {
+            if (strpos((string) $url, '/.well-known/jwks.json') === false) {
+                return ['headers' => [], 'body' => '', 'response' => ['code' => 404, 'message' => 'Not Found'], 'cookies' => [], 'filename' => null];
+            }
             $fetched++;
             if ($down) {
                 return new \WP_Error('http_request_failed', 'simulated outage');
@@ -309,6 +333,17 @@ final class OAuthDifferentialTest extends TestCase
                 'filename' => null,
             ];
         };
+    }
+
+    public function testJwksFetchingIsDebouncedAndNegativelyCached(): void
+    {
+        // The fetcher state machine: cached reads, debounced rotation
+        // refreshes, and a negative cache that keeps an unreachable issuer
+        // from stalling workers.
+        \remove_filter('hbook_ai_oauth_jwks', [self::class, 'provideJwks']);
+        $fetched = 0;
+        $down = false;
+        $interceptor = self::jwksStub($fetched, $down);
         \add_filter('pre_http_request', $interceptor, 10, 3);
         $fetcher = OAuthSettings::jwksFetcher('https://cache.example.test');
 
@@ -325,11 +360,11 @@ final class OAuthDifferentialTest extends TestCase
             $this->assertIsArray($fetcher(true));
             $this->assertSame(2, $fetched);
 
-            // Outage: the refresh fails and negatively caches — no further
-            // network access while the negative entry lives.
+            // Outage with no working cache: the fetch fails and negatively
+            // caches — no further network access while that entry lives.
             $down = true;
-            self::ageCache(61);
-            $this->assertNull($fetcher(true));
+            \delete_transient(OAuthSettings::JWKS_TRANSIENT);
+            $this->assertNull($fetcher(false));
             $this->assertSame(3, $fetched);
             $this->assertNull($fetcher(true));
             $this->assertNull($fetcher(false));
@@ -339,6 +374,95 @@ final class OAuthDifferentialTest extends TestCase
             \add_filter('hbook_ai_oauth_jwks', [self::class, 'provideJwks']);
             \delete_transient(OAuthSettings::JWKS_TRANSIENT);
         }
+    }
+
+    public function testFailedRotationRefreshKeepsTheWorkingKeys(): void
+    {
+        // Regression: anyone can force a refresh with an unknown kid; when
+        // that refresh failed, the working keys were replaced by a negative
+        // entry and every valid token was refused for a minute.
+        \remove_filter('hbook_ai_oauth_jwks', [self::class, 'provideJwks']);
+        $fetched = 0;
+        $down = false;
+        $interceptor = self::jwksStub($fetched, $down);
+        \add_filter('pre_http_request', $interceptor, 10, 3);
+        $fetcher = OAuthSettings::jwksFetcher('https://cache.example.test');
+
+        try {
+            $this->assertIsArray($fetcher(false));
+            $down = true;
+            self::ageCache(61);
+            $this->assertIsArray($fetcher(true), 'keys survive a failed refresh');
+            $this->assertSame(2, $fetched);
+
+            // The failed attempt restarts the debounce: no refetch storm.
+            $this->assertIsArray($fetcher(true));
+            $this->assertIsArray($fetcher(false));
+            $this->assertSame(2, $fetched);
+        } finally {
+            \remove_filter('pre_http_request', $interceptor, 10);
+            \add_filter('hbook_ai_oauth_jwks', [self::class, 'provideJwks']);
+            \delete_transient(OAuthSettings::JWKS_TRANSIENT);
+        }
+    }
+
+    public function testJwksLocationComesFromDiscovery(): void
+    {
+        // Keycloak-style issuer with a path: keys live wherever jwks_uri
+        // says, not at <issuer>/.well-known/jwks.json.
+        \remove_filter('hbook_ai_oauth_jwks', [self::class, 'provideJwks']);
+        $issuer = 'https://kc.example.test/realms/hotel';
+        $certs = 'https://kc.example.test/realms/hotel/protocol/openid-connect/certs';
+        $mint = self::$mint;
+        $requested = [];
+        $respond = static fn (int $code, $body): array => [
+            'headers' => [],
+            'body' => (string) json_encode($body),
+            'response' => ['code' => $code, 'message' => ''],
+            'cookies' => [],
+            'filename' => null,
+        ];
+        $interceptor = static function ($preempt, $args, $url) use (&$requested, $issuer, $certs, $mint, $respond) {
+            $requested[] = (string) $url;
+            if ($url === $issuer . '/.well-known/openid-configuration') {
+                return $respond(200, ['issuer' => $issuer, 'jwks_uri' => $certs]);
+            }
+            return $url === $certs ? $respond(200, $mint->jwks()) : $respond(404, []);
+        };
+        \add_filter('pre_http_request', $interceptor, 10, 3);
+
+        try {
+            $this->assertIsArray(OAuthSettings::jwksFetcher($issuer)(false));
+            $this->assertSame([
+                'https://kc.example.test/.well-known/oauth-authorization-server/realms/hotel',
+                $issuer . '/.well-known/openid-configuration',
+                $certs,
+            ], $requested);
+
+            // A forced refresh reuses the discovered location: one request.
+            $requested = [];
+            self::ageCache(61);
+            $this->assertIsArray(OAuthSettings::jwksFetcher($issuer)(true));
+            $this->assertSame([$certs], $requested);
+        } finally {
+            \remove_filter('pre_http_request', $interceptor, 10);
+            \add_filter('hbook_ai_oauth_jwks', [self::class, 'provideJwks']);
+            \delete_transient(OAuthSettings::JWKS_TRANSIENT);
+        }
+    }
+
+    public function testTokensForEitherAdvertisedResourceAreAccepted(): void
+    {
+        // RFC 8707 clients ask for a token for the resource they call: the
+        // MCP endpoint or the REST base — both advertised, both accepted,
+        // next to the configured audience.
+        $api = rtrim((string) \rest_url('hbook-ai/v1'), '/');
+        foreach ([$api, $api . '/mcp', self::AUDIENCE] as $aud) {
+            $error = $this->errorFrom($this->call('POST', '/price', [], $this->token(['aud' => $aud])));
+            $this->assertSame('validation_failed', $error['code'] ?? null, $aud);
+        }
+        $error = $this->errorFrom($this->call('POST', '/price', [], $this->token(['aud' => 'https://elsewhere.example/wp-json/hbook-ai/v1'])));
+        $this->assertSame('hbook_ai_unauthorized', $error['code'] ?? null);
     }
 
     private static function ageCache(int $seconds): void

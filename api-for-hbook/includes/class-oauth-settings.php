@@ -45,21 +45,53 @@ final class OAuthSettings
     }
 
     /**
+     * Whether the plugin acts as an OAuth resource server: enabled, with
+     * both an issuer and an audience. The single source of truth for both
+     * token validation and the advertised authorization servers, so the
+     * metadata never points clients at an issuer whose tokens are refused.
+     *
+     * @param array{enabled: bool, issuer: string, audience: string}|null $config
+     */
+    public static function isConfigured(?array $config = null): bool
+    {
+        $config ??= self::config();
+        return $config['enabled'] && $config['issuer'] !== '' && $config['audience'] !== '';
+    }
+
+    /**
      * The validator for the configured issuer, or null when OAuth is
      * off/unconfigured (the API-key path keeps working either way).
      */
     public static function validator(): ?OAuthValidator
     {
         $config = self::config();
-        if (!$config['enabled'] || $config['issuer'] === '' || $config['audience'] === '') {
+        if (!self::isConfigured($config)) {
             return null;
         }
         return new OAuthValidator(
             $config['issuer'],
-            $config['audience'],
+            self::acceptedAudiences($config['audience']),
             self::jwksFetcher($config['issuer']),
             self::rejectionLogger()
         );
+    }
+
+    /**
+     * Audiences a token may carry: the configured one plus both resource
+     * identifiers the protected-resource metadata advertises (the REST
+     * base and the MCP endpoint). RFC 8707 clients request a token for
+     * whichever resource they are calling, and both URLs name this site,
+     * so either is a legitimate audience here.
+     *
+     * @return list<string>
+     */
+    public static function acceptedAudiences(string $configured): array
+    {
+        return array_values(array_unique([
+            $configured,
+            ProtectedResourceController::apiUrl(),
+            ProtectedResourceController::mcpUrl(),
+        ]));
     }
 
     /**
@@ -152,21 +184,30 @@ final class OAuthSettings
             $fresh = is_array($entry)
                 && ($entry['issuer'] ?? '') === $issuer
                 && array_key_exists('jwks', $entry);
-            // A forced rotation refresh is honored only for a working,
-            // old-enough cache — garbage tokens can never pin the fetch
-            // loop, and a negative entry expires on its own short TTL.
-            $refreshable = $force
-                && $fresh
-                && is_array($entry['jwks'] ?? null)
-                && (int) ($entry['fetched_at'] ?? 0) <= time() - self::REFRESH_DEBOUNCE;
+            // A forced rotation refresh is honored only for a working cache
+            // not checked within the debounce window — garbage tokens can
+            // never pin the fetch loop, and a negative entry expires on its
+            // own short TTL.
+            $working = $fresh && is_array($entry['jwks'] ?? null);
+            $lastCheck = (int) ($entry['checked_at'] ?? $entry['fetched_at'] ?? 0);
+            $refreshable = $force && $working && $lastCheck <= time() - self::REFRESH_DEBOUNCE;
 
-            if (!$fresh || $refreshable) {
+            if (!$fresh) {
                 $entry = self::fetchJwks($issuer);
-                \set_transient(
-                    self::JWKS_TRANSIENT,
-                    $entry,
-                    is_array($entry['jwks']) ? self::CACHE_TTL : self::FAILURE_TTL
-                );
+                \set_transient(self::JWKS_TRANSIENT, $entry, is_array($entry['jwks']) ? self::CACHE_TTL : self::FAILURE_TTL);
+            } elseif ($refreshable) {
+                $refreshed = self::fetchJwks($issuer, is_string($entry['jwks_uri'] ?? null) ? $entry['jwks_uri'] : null);
+                if (is_array($refreshed['jwks'])) {
+                    $entry = $refreshed;
+                    \set_transient(self::JWKS_TRANSIENT, $entry, self::CACHE_TTL);
+                } else {
+                    // A failed refresh never discards working keys (anyone
+                    // can force one with an unknown kid): keep them for the
+                    // rest of their lifetime and just restart the debounce.
+                    $entry['checked_at'] = time();
+                    $remaining = self::CACHE_TTL - (time() - (int) ($entry['fetched_at'] ?? 0));
+                    \set_transient(self::JWKS_TRANSIENT, $entry, max(self::FAILURE_TTL, $remaining));
+                }
             }
             $jwks = $entry['jwks'] ?? null;
             return is_array($jwks) ? $jwks : null;
@@ -174,13 +215,89 @@ final class OAuthSettings
     }
 
     /**
-     * One live JWKS fetch. Never throws; failures cache as null.
+     * Discovery-document URLs for an issuer, most specific first: RFC 8414
+     * §3.1 inserts the well-known segment between host and path; OpenID
+     * Connect Discovery appends it to the issuer. For a path-less issuer
+     * that is just the two well-known documents at the root.
      *
-     * @return array{issuer: string, jwks: array<string, mixed>|null, fetched_at: int}
+     * @return list<string>
      */
-    private static function fetchJwks(string $issuer): array
+    public static function discoveryUrls(string $issuer): array
     {
-        $response = \wp_remote_get(rtrim($issuer, '/') . '/.well-known/jwks.json', [
+        $parts = \wp_parse_url($issuer);
+        if (!is_array($parts) || ($parts['host'] ?? '') === '') {
+            return [];
+        }
+        $origin = ($parts['scheme'] ?? 'https') . '://' . $parts['host']
+            . (isset($parts['port']) ? ':' . $parts['port'] : '');
+        $path = rtrim((string) ($parts['path'] ?? ''), '/');
+        return array_values(array_unique([
+            $origin . '/.well-known/oauth-authorization-server' . $path,
+            $origin . $path . '/.well-known/openid-configuration',
+        ]));
+    }
+
+    /**
+     * The first discovery document (RFC 8414 / OIDC) the issuer serves,
+     * or null when none is reachable.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function discoveryDocument(string $issuer, int $timeout): ?array
+    {
+        foreach (self::discoveryUrls($issuer) as $url) {
+            $response = \wp_remote_get($url, [
+                'timeout' => $timeout,
+                'redirection' => 2,
+                'reject_unsafe_urls' => true,
+            ]);
+            if (\is_wp_error($response) || (int) \wp_remote_retrieve_response_code($response) !== 200) {
+                continue;
+            }
+            $doc = json_decode((string) \wp_remote_retrieve_body($response), true);
+            if (is_array($doc)) {
+                return $doc;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The JWKS location an issuer's discovery document announces —
+     * accepted only from a document naming this same issuer (trailing
+     * slash tolerated, as in token validation) and only over HTTPS;
+     * otherwise the conventional <issuer>/.well-known/jwks.json (Auth0).
+     */
+    private static function resolveJwksUri(string $issuer): string
+    {
+        $fallback = rtrim($issuer, '/') . '/.well-known/jwks.json';
+        $doc = self::discoveryDocument($issuer, 3);
+        if ($doc === null) {
+            return $fallback;
+        }
+        $reported = is_string($doc['issuer'] ?? null) ? $doc['issuer'] : '';
+        $uri = is_string($doc['jwks_uri'] ?? null) ? trim($doc['jwks_uri']) : '';
+        if ($uri === '' || rtrim($reported, '/') !== rtrim($issuer, '/')) {
+            return $fallback;
+        }
+        $parts = \wp_parse_url($uri);
+        if (!is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || ($parts['host'] ?? '') === '') {
+            return $fallback;
+        }
+        return $uri;
+    }
+
+    /**
+     * One live JWKS fetch. Never throws; failures cache as null. The JWKS
+     * location comes from discovery unless a known one is passed (forced
+     * rotation refreshes reuse it: one request, not three).
+     *
+     * @return array{issuer: string, jwks: array<string, mixed>|null, jwks_uri: string, fetched_at: int}
+     */
+    private static function fetchJwks(string $issuer, ?string $jwksUri = null): array
+    {
+        $jwksUri ??= self::resolveJwksUri($issuer);
+        $response = \wp_remote_get($jwksUri, [
             'timeout' => 5,
             'redirection' => 2,
             'reject_unsafe_urls' => true,
@@ -192,7 +309,7 @@ final class OAuthSettings
                 $jwks = $decoded;
             }
         }
-        return ['issuer' => $issuer, 'jwks' => $jwks, 'fetched_at' => time()];
+        return ['issuer' => $issuer, 'jwks' => $jwks, 'jwks_uri' => $jwksUri, 'fetched_at' => time()];
     }
 
     /**
@@ -235,22 +352,8 @@ final class OAuthSettings
         if (is_array($cached) && ($cached['issuer'] ?? '') === $issuer) {
             return is_string($cached['reported'] ?? null) ? $cached['reported'] : null;
         }
-        $reported = null;
-        foreach (['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration'] as $path) {
-            $response = \wp_remote_get(rtrim($issuer, '/') . $path, [
-                'timeout' => 3,
-                'redirection' => 2,
-                'reject_unsafe_urls' => true,
-            ]);
-            if (\is_wp_error($response) || (int) \wp_remote_retrieve_response_code($response) !== 200) {
-                continue;
-            }
-            $doc = json_decode((string) \wp_remote_retrieve_body($response), true);
-            if (is_array($doc) && is_string($doc['issuer'] ?? null)) {
-                $reported = $doc['issuer'];
-                break;
-            }
-        }
+        $doc = self::discoveryDocument($issuer, 3);
+        $reported = is_array($doc) && is_string($doc['issuer'] ?? null) ? $doc['issuer'] : null;
         \set_transient(self::ISSUER_CHECK_TRANSIENT, ['issuer' => $issuer, 'reported' => $reported], 3600);
         return $reported;
     }
@@ -320,7 +423,8 @@ final class OAuthSettings
                             <p class="description">
                                 The authorization server's issuer, EXACTLY as it publishes it —
                                 including the trailing slash (Auth0: <code>https://your-tenant.eu.auth0.com/</code>).
-                                Its JWKS is fetched from <code>&lt;issuer&gt;/.well-known/jwks.json</code>.
+                                Its signing keys are located through the issuer's discovery document
+                                (<code>jwks_uri</code>), falling back to <code>&lt;issuer&gt;/.well-known/jwks.json</code>.
                             </p>
                         </td>
                     </tr>
@@ -332,7 +436,9 @@ final class OAuthSettings
                                 placeholder="https://your-site.example/wp-json/hbook-ai/v1" />
                             <p class="description">
                                 The audience (API identifier) tokens must be issued for
-                                (RFC 8707 resource indicator).
+                                (RFC 8707 resource indicator). Tokens issued for this site's own
+                                resource URLs — the REST base above or its <code>/mcp</code>
+                                endpoint — are accepted as well.
                             </p>
                         </td>
                     </tr>
