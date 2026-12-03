@@ -19,6 +19,11 @@
  * API-key path. No PII (emails, client URLs) ever lands in rate-limit or
  * binding columns.
  *
+ * Every rejection carries a short reason that goes to an optional
+ * injected logger (wired to error_log under WP_DEBUG). Reasons name the
+ * failed check and, for iss/aud, the presented value — never the token,
+ * the subject or any other claim.
+ *
  * @package HBookAiApi
  */
 
@@ -37,11 +42,15 @@ final class OAuthValidator
     /** @var callable(): ?array JWKS document (or null when unavailable) */
     private $jwks;
 
-    public function __construct(string $issuer, string $audience, ?callable $jwks = null)
+    /** @var callable(string): void|null receives the reason a token was rejected */
+    private $logger;
+
+    public function __construct(string $issuer, string $audience, ?callable $jwks = null, ?callable $logger = null)
     {
         $this->issuer = trim($issuer);
         $this->audience = trim($audience);
         $this->jwks = $jwks ?? static fn (): ?array => null;
+        $this->logger = $logger;
     }
 
     /**
@@ -51,43 +60,85 @@ final class OAuthValidator
      */
     public function identify(string $token): ?array
     {
-        if ($this->issuer === '' || $this->audience === '' || $token === '') {
-            return null;
+        if ($this->issuer === '' || $this->audience === '') {
+            return $this->reject('issuer or audience not configured');
+        }
+        if ($token === '') {
+            return null; // no credential presented: nothing to diagnose
         }
         $decoded = Jwt::decode($token);
-        if ($decoded === null || ($decoded['header']['alg'] ?? null) !== 'RS256') {
-            return null;
+        if ($decoded === null) {
+            return $this->reject('not a decodable JWT (opaque or encrypted token?)');
+        }
+        $alg = $decoded['header']['alg'] ?? null;
+        if ($alg !== 'RS256') {
+            return $this->reject('alg is ' . self::describe($alg) . ', expected RS256');
         }
         $kidClaim = $decoded['header']['kid'] ?? null;
         if ($kidClaim !== null && !is_string($kidClaim)) {
-            return null; // malformed header: no guessing around a broken kid
+            return $this->reject('malformed kid header'); // no guessing around a broken kid
         }
         $kid = (string) $kidClaim;
         $jwks = (array) ($this->jwks)();
-        $claims = $this->verifyWith($token, $jwks, $kid);
+        [$claims, $reason] = $this->verifyWith($token, $jwks, $kid);
         if ($claims === null && $kid !== '' && !Jwks::hasKid($jwks, $kid)) {
             // Key rotation: the kid is absent from the cached set — refresh
             // once and retry. Bad signatures against known kids never
             // trigger network access.
-            $claims = $this->verifyWith($token, (array) ($this->jwks)(true), $kid);
+            [$claims, $reason] = $this->verifyWith($token, (array) ($this->jwks)(true), $kid);
         }
-        return $claims === null ? null : $this->identityFromClaims($claims);
+        return $claims === null ? $this->reject($reason) : $this->identityFromClaims($claims);
     }
 
     /**
      * Pick a key from a JWKS document and verify the token with it.
      *
      * @param array<int|string, mixed> $jwks
-     * @return array<string, mixed>|null
+     * @return array{0: array<string, mixed>|null, 1: string} claims, or null and the reason
      */
-    private function verifyWith(string $token, array $jwks, string $kid): ?array
+    private function verifyWith(string $token, array $jwks, string $kid): array
     {
+        if ($jwks === []) {
+            return [null, 'JWKS unavailable (fetch failed or empty key set)'];
+        }
         $key = Jwks::findKey($jwks, $kid);
         if ($key === null) {
-            return null;
+            return [null, 'no usable key for kid ' . self::describe($kid) . ' in JWKS'];
         }
         $pem = Jwks::toPem($key);
-        return $pem === null ? null : Jwt::verifyRs256($token, $pem);
+        if ($pem === null) {
+            return [null, 'JWKS key for kid ' . self::describe($kid) . ' cannot be converted to PEM'];
+        }
+        $claims = Jwt::verifyRs256($token, $pem);
+        return $claims === null ? [null, 'signature verification failed'] : [$claims, ''];
+    }
+
+    /**
+     * Report why a token was rejected and return null for identify().
+     */
+    private function reject(string $reason): ?array
+    {
+        if ($this->logger !== null) {
+            ($this->logger)($reason);
+        }
+        return null;
+    }
+
+    /**
+     * Short, log-safe rendering of a claim/header value.
+     *
+     * @param mixed $value
+     */
+    private static function describe($value): string
+    {
+        if (is_string($value)) {
+            $clean = (string) preg_replace('/[\x00-\x1f\x7f]/', '?', $value);
+            return '"' . (strlen($clean) > 200 ? substr($clean, 0, 200) . '…' : $clean) . '"';
+        }
+        if (is_array($value)) {
+            return '[' . implode(', ', array_map([self::class, 'describe'], array_slice($value, 0, 5))) . (count($value) > 5 ? ', …' : '') . ']';
+        }
+        return $value === null ? 'missing' : gettype($value);
     }
 
     /**
@@ -98,21 +149,27 @@ final class OAuthValidator
     {
         $issuer = is_string($claims['iss'] ?? null) ? $claims['iss'] : '';
         if ($issuer === '' || rtrim($issuer, '/') !== rtrim($this->issuer, '/')) {
-            return null;
+            return $this->reject('iss is ' . self::describe($claims['iss'] ?? null) . ', expected ' . self::describe($this->issuer));
         }
         if (!self::audienceMatches($claims['aud'] ?? null, $this->audience)) {
-            return null;
+            return $this->reject('aud is ' . self::describe($claims['aud'] ?? null) . ', expected ' . self::describe($this->audience));
         }
 
         $now = time();
         $exp = $claims['exp'] ?? null;
-        if (!is_int($exp) || $now >= $exp + self::CLOCK_SKEW) {
-            return null;
+        if (!is_int($exp)) {
+            return $this->reject('exp is ' . self::describe($exp) . ', expected an integer');
+        }
+        if ($now >= $exp + self::CLOCK_SKEW) {
+            return $this->reject('token expired ' . ($now - $exp) . 's ago');
         }
         foreach (['iat', 'nbf'] as $bound) {
             $value = $claims[$bound] ?? null;
-            if ($value !== null && (!is_int($value) || $value > $now + self::CLOCK_SKEW)) {
-                return null;
+            if ($value !== null && !is_int($value)) {
+                return $this->reject($bound . ' is ' . self::describe($value) . ', expected an integer');
+            }
+            if ($value !== null && $value > $now + self::CLOCK_SKEW) {
+                return $this->reject($bound . ' is ' . ($value - $now) . 's in the future (server clock skew?)');
             }
         }
 
@@ -125,7 +182,7 @@ final class OAuthValidator
             }
         }
         if ($subject === '' || $client === '') {
-            return null;
+            return $this->reject($subject === '' ? 'sub claim missing' : 'no cid/azp claim identifying the client');
         }
 
         return [

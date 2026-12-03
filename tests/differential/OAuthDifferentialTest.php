@@ -198,11 +198,9 @@ final class OAuthDifferentialTest extends TestCase
         $response = rest_do_request(new \WP_REST_Request('GET', '/hbook-ai/v1/oauth-protected-resource.json'));
         $this->assertSame(200, $response->get_status());
         $doc = (array) $response->get_data();
-        $servers = array_map(
-            static fn ($server): string => rtrim((string) $server, '/'),
-            (array) ($doc['authorization_servers'] ?? [])
-        );
-        $this->assertContains(rtrim(self::ISSUER, '/'), $servers);
+        // Verbatim, trailing slash included: RFC 8414 §3.3 has clients
+        // compare this identifier byte-for-byte against AS metadata.
+        $this->assertSame([self::ISSUER], (array) ($doc['authorization_servers'] ?? []));
     }
 
     public function testDiscoveryEndpointsRespectTheHttpsPolicy(): void
@@ -348,5 +346,51 @@ final class OAuthDifferentialTest extends TestCase
         $entry = (array) \get_transient(OAuthSettings::JWKS_TRANSIENT);
         $entry['fetched_at'] = time() - $seconds;
         \set_transient(OAuthSettings::JWKS_TRANSIENT, $entry, 3600);
+    }
+
+    public function testSettingsPageWarnsWhenTheIssuerDoesNotMatchTheReportedOne(): void
+    {
+        // RFC 8414 §3.3 regression: a missing trailing slash must surface
+        // as a settings-page warning, not as a client-side probe failure.
+        // The settings page renders with wp-admin template helpers loaded.
+        require_once ABSPATH . 'wp-admin/includes/template.php';
+        $interceptor = static function () {
+            return [
+                'headers' => [],
+                'body' => (string) json_encode(['issuer' => 'https://auth.example.test/']),
+                'response' => ['code' => 200, 'message' => 'OK'],
+                'cookies' => [],
+                'filename' => null,
+            ];
+        };
+        \add_filter('pre_http_request', $interceptor, 10, 3);
+        $previousUser = \wp_get_current_user();
+        \wp_set_current_user(1);
+
+        try {
+            \update_option(OAuthSettings::OPTION_NAME, [
+                'enabled' => true,
+                'issuer' => 'https://auth.example.test', // no trailing slash
+                'audience' => self::AUDIENCE,
+            ]);
+            \delete_transient(OAuthSettings::ISSUER_CHECK_TRANSIENT);
+            ob_start();
+            OAuthSettings::renderPage();
+            $page = (string) ob_get_clean();
+            $this->assertStringContainsString('notice-warning', $page);
+            $this->assertStringContainsString('reports its issuer as', $page);
+
+            \update_option(OAuthSettings::OPTION_NAME, self::config(true));
+            \delete_transient(OAuthSettings::ISSUER_CHECK_TRANSIENT);
+            ob_start();
+            OAuthSettings::renderPage();
+            $page = (string) ob_get_clean();
+            $this->assertStringNotContainsString('notice-warning', $page);
+        } finally {
+            \remove_filter('pre_http_request', $interceptor, 10);
+            \delete_transient(OAuthSettings::ISSUER_CHECK_TRANSIENT);
+            \update_option(OAuthSettings::OPTION_NAME, self::config(true));
+            \wp_set_current_user($previousUser instanceof \WP_User ? (int) $previousUser->ID : 0);
+        }
     }
 }

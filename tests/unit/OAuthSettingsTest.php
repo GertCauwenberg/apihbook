@@ -32,14 +32,28 @@ final class OAuthSettingsTest extends TestCase
             'audience' => 'https://example.test/wp-json/hbook-ai/v1',
         ]);
         $this->assertSame(
-            ['enabled' => true, 'issuer' => 'https://auth.example.test', 'audience' => 'https://example.test/wp-json/hbook-ai/v1'],
+            ['enabled' => true, 'issuer' => 'https://auth.example.test/', 'audience' => 'https://example.test/wp-json/hbook-ai/v1'],
             $clean
+        );
+    }
+
+    public function testIssuerIsStoredVerbatim(): void
+    {
+        // RFC 8414 §3.3: clients compare the issuer byte-for-byte against
+        // the authorization server's metadata — the trailing slash (Auth0
+        // publishes one) must survive storage untouched.
+        $this->assertSame(
+            'https://auth.example.test/',
+            $this->sanitize(['issuer' => '  https://auth.example.test/  '])['issuer']
+        );
+        $this->assertSame(
+            'https://auth.example.test',
+            $this->sanitize(['issuer' => 'https://auth.example.test'])['issuer']
         );
     }
 
     public function testIssuerIsNormalizedAndValidated(): void
     {
-        $this->assertSame('https://auth.example.test', $this->sanitize(['issuer' => '  https://auth.example.test///  '])['issuer']);
         $this->assertSame('', $this->sanitize(['issuer' => 'not a url'])['issuer']);
         $this->assertSame('', $this->sanitize(['issuer' => 'http://auth.example.test'])['issuer']);
         $this->assertSame('', $this->sanitize(['issuer' => 'https://auth.example.test/with?query=1'])['issuer']);

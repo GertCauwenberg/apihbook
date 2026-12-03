@@ -21,6 +21,7 @@ final class OAuthSettings
 {
     public const OPTION_NAME = 'hbook_ai_oauth';
     public const JWKS_TRANSIENT = 'hbook_ai_oauth_jwks';
+    public const ISSUER_CHECK_TRANSIENT = 'hbook_ai_oauth_issuer_check';
     public const PAGE_SLUG = 'hbook-ai';
 
     /** JWKS cache lifetime, seconds. */
@@ -53,14 +54,43 @@ final class OAuthSettings
         if (!$config['enabled'] || $config['issuer'] === '' || $config['audience'] === '') {
             return null;
         }
-        return new OAuthValidator($config['issuer'], $config['audience'], self::jwksFetcher($config['issuer']));
+        return new OAuthValidator(
+            $config['issuer'],
+            $config['audience'],
+            self::jwksFetcher($config['issuer']),
+            self::rejectionLogger()
+        );
+    }
+
+    /**
+     * Where rejected-token reasons go: error_log (debug.log under
+     * WP_DEBUG_LOG) while WP_DEBUG is on, nowhere otherwise. The
+     * 'hbook_ai_oauth_debug' filter forces it on or off without touching
+     * WP_DEBUG. Reasons never contain the token itself.
+     *
+     * @return callable(string): void|null
+     */
+    private static function rejectionLogger(): ?callable
+    {
+        $enabled = (bool) \apply_filters('hbook_ai_oauth_debug', defined('WP_DEBUG') && \WP_DEBUG);
+        if (!$enabled) {
+            return null;
+        }
+        return static function (string $reason): void {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- opt-in diagnostics.
+            error_log('[api-for-hbook] OAuth token rejected: ' . $reason);
+        };
     }
 
     /**
      * Strict input sanitation for the settings form. The issuer must be
      * a plain https URL (no query/fragment/userinfo, no control
-     * characters); the audience is an opaque identifier (RFC 8707
-     * resource / Auth0 API identifier) with control characters stripped.
+     * characters) and is otherwise stored VERBATIM: it is an identifier,
+     * not a URL to tidy up — RFC 8414 §3.3 requires clients to compare it
+     * against the authorization server's metadata byte-for-byte (Auth0
+     * publishes its issuer with a trailing slash). The audience is an
+     * opaque identifier (RFC 8707 resource / Auth0 API identifier) with
+     * control characters stripped.
      *
      * @param mixed $input raw form input
      * @return array{enabled: bool, issuer: string, audience: string}
@@ -72,11 +102,11 @@ final class OAuthSettings
         if (preg_match('/[\x00-\x1f\x7f]/', $issuer) === 1) {
             $issuer = '';
         } else {
-            $issuer = rtrim(trim($issuer), '/');
+            $issuer = trim($issuer);
             if (filter_var($issuer, FILTER_VALIDATE_URL) === false) {
                 $issuer = '';
             } else {
-                $parts = parse_url($issuer);
+                $parts = wp_parse_url($issuer);
                 $scheme = strtolower((string) ($parts['scheme'] ?? ''));
                 $dissected = isset($parts['query']) || isset($parts['fragment'])
                     || isset($parts['user']) || isset($parts['pass']);
@@ -166,6 +196,66 @@ final class OAuthSettings
     }
 
     /**
+     * Self-check rendered on the settings page: RFC 8414 §3.3 requires the
+     * advertised issuer to match the authorization server's metadata
+     * issuer byte-for-byte (Auth0 publishes a trailing slash). Any
+     * difference — a missing slash most commonly — makes strict MCP
+     * clients reject the metadata during their negotiation probe, so warn
+     * about it right where the value is configured. Best-effort and
+     * cached; an unreachable authorization server shows no notice.
+     *
+     * @return void
+     */
+    public static function renderIssuerNotice(): void
+    {
+        $config = self::config();
+        if (!$config['enabled'] || $config['issuer'] === '') {
+            return;
+        }
+        $reported = self::reportedIssuer($config['issuer']);
+        if ($reported === null || $reported === $config['issuer']) {
+            return;
+        }
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- esc_html'd sprintf below; translator comment kept with the format string.
+        echo '<div class="notice notice-warning"><p>' . esc_html(sprintf(
+            /* translators: 1: configured issuer URL, 2: issuer reported by the authorization server */
+            __('Your authorization server reports its issuer as %2$s, but the Issuer URL field says %1$s. RFC 8414 requires these to match exactly (Auth0 publishes its issuer with a trailing slash) — authorization clients reject the metadata until they do.', 'api-for-hbook'),
+            $config['issuer'],
+            $reported
+        )) . '</p></div>';
+    }
+
+    /**
+     * The issuer the authorization server's own metadata reports, or null
+     * when unreachable. Cached per configured issuer.
+     */
+    private static function reportedIssuer(string $issuer): ?string
+    {
+        $cached = \get_transient(self::ISSUER_CHECK_TRANSIENT);
+        if (is_array($cached) && ($cached['issuer'] ?? '') === $issuer) {
+            return is_string($cached['reported'] ?? null) ? $cached['reported'] : null;
+        }
+        $reported = null;
+        foreach (['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration'] as $path) {
+            $response = \wp_remote_get(rtrim($issuer, '/') . $path, [
+                'timeout' => 3,
+                'redirection' => 2,
+                'reject_unsafe_urls' => true,
+            ]);
+            if (\is_wp_error($response) || (int) \wp_remote_retrieve_response_code($response) !== 200) {
+                continue;
+            }
+            $doc = json_decode((string) \wp_remote_retrieve_body($response), true);
+            if (is_array($doc) && is_string($doc['issuer'] ?? null)) {
+                $reported = $doc['issuer'];
+                break;
+            }
+        }
+        \set_transient(self::ISSUER_CHECK_TRANSIENT, ['issuer' => $issuer, 'reported' => $reported], 3600);
+        return $reported;
+    }
+
+    /**
      * Settings > API for HBook.
      */
     public static function register(): void
@@ -195,6 +285,7 @@ final class OAuthSettings
         if (!\current_user_can('manage_options')) {
             return;
         }
+        self::renderIssuerNotice();
         $config = self::config();
         ?>
         <div class="wrap">
@@ -225,10 +316,11 @@ final class OAuthSettings
                         <td>
                             <input type="url" class="regular-text" name="<?php echo esc_attr(self::OPTION_NAME); ?>[issuer]"
                                 id="hbook_ai_oauth_issuer" value="<?php echo esc_attr($config['issuer']); ?>"
-                                placeholder="https://your-tenant.auth0.com" />
+                                placeholder="https://your-tenant.eu.auth0.com/" />
                             <p class="description">
-                                The authorization server's issuer (https; its JWKS is fetched
-                                from <code>&lt;issuer&gt;/.well-known/jwks.json</code>).
+                                The authorization server's issuer, EXACTLY as it publishes it —
+                                including the trailing slash (Auth0: <code>https://your-tenant.eu.auth0.com/</code>).
+                                Its JWKS is fetched from <code>&lt;issuer&gt;/.well-known/jwks.json</code>.
                             </p>
                         </td>
                     </tr>

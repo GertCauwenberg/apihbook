@@ -48,7 +48,11 @@ also `/.well-known/oauth-protected-resource[/wp-json/hbook-ai/v1[/mcp]]`).
 
 Besides API keys, the API accepts OAuth access tokens (RS256 JWTs) from an
 external authorization server (Auth0 and friends) — configured under
-Settings > API for HBook with an issuer URL and an audience. That is what
+Settings > API for HBook with an issuer URL and an audience. Enter the
+issuer EXACTLY as the authorization server publishes it — for Auth0 that
+includes the trailing slash (`https://your-tenant.eu.auth0.com/`); clients
+compare it byte-for-byte (RFC 8414) and the settings page warns when the
+authorization server reports a different value. That is what
 lets guests book through their own AI agents without an API key: the agent
 authenticates the guest with the authorization server and presents the
 resulting token. Tokens must carry this API's audience and the `read`,
@@ -84,6 +88,7 @@ As simple as it gets - import the plugin in your wordpress site, activate it, an
 0.9:
    - OAuth resource-server support: accept RS256 access tokens from a configured authorization server (Settings > API for HBook)
    - Discovery metadata advertises the configured issuer; discovery endpoints obey the HTTPS policy
+   - fix: the issuer URL is stored verbatim (RFC 8414 exact-match); the settings page warns when it differs from the authorization server's metadata
 
 0.8:
    - Public catalog endpoints (accommodations, languages, customer-fields) — no key required

@@ -145,6 +145,7 @@ final class Schema
         \delete_option('hbook_ai_rules_version');
         \delete_option(\HBookAiApi\OAuthSettings::OPTION_NAME);
         \delete_transient(\HBookAiApi\OAuthSettings::JWKS_TRANSIENT);
+        \delete_transient(\HBookAiApi\OAuthSettings::ISSUER_CHECK_TRANSIENT);
         \delete_option(self::OPTION_DB_VERSION);
         \wp_clear_scheduled_hook(self::CRON_HOOK);
     }

@@ -14,8 +14,9 @@ The catalog (`GET /accommodations`, `/accommodations/{id}`, `/languages`,
 `/customer-fields`) is public — no key; everything else requires a Bearer
 credential. In addition to API keys, the API accepts OAuth access tokens
 (RS256 JWTs) from a configured authorization server (Settings > API for
-HBook, issuer + audience) — that path lets guests book through their own
-AI agents without an API key. Every 401 carries a
+HBook, issuer + audience — enter the issuer exactly as the server
+publishes it, including Auth0's trailing slash) — that path lets guests
+book through their own AI agents without an API key. Every 401 carries a
 `WWW-Authenticate: Bearer resource_metadata=...` challenge pointing at the
 RFC 9728 protected-resource metadata
 (`GET /hbook-ai/v1/oauth-protected-resource.json`; `/.well-known/oauth-protected-resource`

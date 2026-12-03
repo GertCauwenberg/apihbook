@@ -260,4 +260,66 @@ final class OAuthValidatorTest extends TestCase
             OAuthValidator::identityId('a', "b\0c")
         );
     }
+
+    /**
+     * @return array{0: OAuthValidator, 1: \ArrayObject<int, string>}
+     */
+    private function loggingValidator(?callable $jwks = null): array
+    {
+        $log = new \ArrayObject();
+        $validator = new OAuthValidator(
+            self::ISSUER,
+            self::AUDIENCE,
+            $jwks ?? fn (): ?array => $this->mint->jwks(),
+            static function (string $reason) use ($log): void {
+                $log[] = $reason;
+            }
+        );
+        return [$validator, $log];
+    }
+
+    public function testAcceptedTokensLogNothing(): void
+    {
+        [$validator, $log] = $this->loggingValidator();
+        $this->assertIsArray($validator->identify($this->mint->token($this->mint->claims())));
+        $this->assertSame([], $log->getArrayCopy());
+    }
+
+    public function testEachRejectionLogsOneReasonNamingTheFailedCheck(): void
+    {
+        $cases = [
+            'not a decodable JWT' => 'opaque-token',
+            'iss is "https://evil.example.test/"' => $this->mint->token($this->mint->claims(['iss' => 'https://evil.example.test/'])),
+            'aud is "https://other.example/"' => $this->mint->token($this->mint->claims(['aud' => 'https://other.example/'])),
+            'token expired' => $this->mint->token($this->mint->claims(['exp' => time() - 3600])),
+            'iat is' => $this->mint->token($this->mint->claims(['iat' => time() + 3600])),
+            'sub claim missing' => $this->mint->token($this->mint->claims(['sub' => ''])),
+        ];
+        foreach ($cases as $expected => $token) {
+            [$validator, $log] = $this->loggingValidator();
+            $this->assertNull($validator->identify($token), $expected);
+            $this->assertCount(1, $log, $expected);
+            $this->assertStringContainsString($expected, $log[0]);
+            $this->assertStringNotContainsString($token, $log[0], 'the token itself is never logged');
+        }
+    }
+
+    public function testKeyProblemsAreDistinguished(): void
+    {
+        $token = $this->mint->token($this->mint->claims());
+
+        [$validator, $log] = $this->loggingValidator(static fn (): ?array => null);
+        $this->assertNull($validator->identify($token));
+        $this->assertStringContainsString('JWKS unavailable', $log[0]);
+
+        [$validator, $log] = $this->loggingValidator(fn (): ?array => $this->mint->jwks(['other-1', 'other-2']));
+        $this->assertNull($validator->identify($token));
+        $this->assertStringContainsString('no usable key for kid', $log[0]);
+
+        $parts = explode('.', $token);
+        $parts[2] = strrev($parts[2]);
+        [$validator, $log] = $this->loggingValidator();
+        $this->assertNull($validator->identify(implode('.', $parts)));
+        $this->assertStringContainsString('signature verification failed', $log[0]);
+    }
 }
