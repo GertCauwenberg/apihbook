@@ -1,8 +1,8 @@
 === API for HBook ===
 Contributors: gertc
-Requires at least: 7.0.0
+Requires at least: 7.0
 Tested up to: 7.1
-Stable tag: 0.7.0
+Stable tag: 0.8.0
 Requires PHP: 8.0
 License: GPL v2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -11,15 +11,16 @@ MCP server and REST API for the HBook booking plugin — availability, pricing, 
 
 
 == Description ==
-If you are already using the HBook plugin from Maestrel, this plugin will add a REST API and an MCP server to your website. Having this allows you - or others - to check availabiltiy, get a price quote or even book your accomodation automatically. Having an API is a first step towards an AI-agent friendly booking system.
+If you are already using the HBook plugin from Maestrel, this plugin will add a REST API and an MCP server to your website. Having this allows you - or others - to check availability, get a price quote or even book your accommodation automatically. Having an API is a first step towards an AI-agent friendly booking system.
 
-The plugin tries to be as light as possible, all the information about your accomodation, prices and availability is provided by HBook itself. The plugin doesn\'t even have any settings of its own.
+The plugin tries to be as light as possible, all the information about your accommodation, prices and availability is provided by HBook itself.
 
 If you don\'t specify a language, the plugin will return information in the default language of your website. If you do, the plugin will try to use the Polylang plugin to retrieve information in the requested language. The supported languages are listed by `GET /hbook-ai/v1/languages`.
 
 == MCP ==
 
 Besides the REST API, the plugin exposes the same functionality as an MCP server (Model Context Protocol, revision 2026-07-28) at `POST /hbook-ai/v1/mcp`, so AI agents can use the booking tools directly. It uses the same API keys, scopes and rate limits as the REST API. The site\'s agentic resources are advertised at `/.well-known/ard.json` (Agentic Resource Discovery), which needs pretty permalinks; the same manifest is available at `GET /hbook-ai/v1/ard.json`.
+This MCP server uses the latest spec, 2026-07-28. It is NOT compatible with legacy spec.
 
 == Authentication ==
 
@@ -66,12 +67,32 @@ Full documentation in the included openapi file
 
 == Notes ==
 
-The maintainer of this plugin is in no way associated with Maestrel. The plugin has been tested with HBook 2.2.1
+The maintainer of this plugin is in no way associated with Maestrel.
+The plugin has been tested with HBook 2.2.1
 
 == Installation ==
-As simple as it gets - import the plugin in your wordpress site, activate it, and that\'s it. Just one caveat: you have to install and activate the HBook plugin before this one.
+First make sure you have installed and activated the HBook plugin.
+Then import the plugin in your WordPress site and activate it. On activation
+it will check if a compatible version of the HBook plugin exists.
 
+Without any more effort a couple of publicly available endpoints are already
+available on the REST API - e.g. list which accommodations you have.
+
+If you also want to allow other systems to create quotes or create reservations,
+you have to go to the command line and generate a key for this other system.
+
+Open a command line and type:
+wp hbook-ai-key create --scope=quote,book,read --client=agent-1
+This will create a key that provides complete access to all endpoints.
+
+Note, an MCP server will always need a key, even if it only wants to access 
+public endpoints.
 == Changelog ==
+0.8:
+   - Remarks from WordPress team
+   - Public catalog endpoints (accommodations, languages, customer-fields) — no key required
+   - OAuth discovery: RFC 9728 protected-resource metadata and WWW-Authenticate challenges on 401s
+
 0.7:
    - Add an MCP server endpoint for AI agents (MCP 2026-07-28, streamable HTTP)
    - Add agentic discovery: /.well-known/ard.json (ARD) and the OpenAPI JSON endpoint
@@ -97,5 +118,5 @@ As simple as it gets - import the plugin in your wordpress site, activate it, an
   - Add POST quotes, POST reservations
 
 0.1: 
-  - Inital version, only some GET operations
+  - Initial version, only some GET operations
   

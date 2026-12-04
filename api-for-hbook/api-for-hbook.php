@@ -2,7 +2,7 @@
 /**
  * Plugin Name: API for HBook
  * Description: AI-facing REST API over HBook — availability, pricing, quotes and quote-committed reservation creation.
- * Version: 0.7.0
+ * Version: 0.8.0
  * Requires PHP: 8.0
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -35,15 +35,23 @@ require_once __DIR__ . '/includes/autoload.php';
 // get_locale() into resa.lang — which selects the language of its emails —
 // and into its localized strings. The loopback body carries the approved
 // booking language in 'hbook-ai-locale'; filtering the locale is the only
-// lever over both. Strictly whitelisted against the active languages.
-add_filter('locale', static function (string $locale): string {
-    $requested = (string) ($_POST['hbook-ai-locale'] ?? $_GET['hbook-ai-locale'] ?? '');
-    if ($requested === '' || !preg_match('/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$/', $requested)) {
-        return $locale;
-    }
-    $resolved = (new \HBookAiApi\HBookBridge())->resolveLocale($requested);
-    return $resolved ?? $locale;
-}, 100); // after Polylang's own locale filter (priority 20)
+// lever over both. SubRequestLocale scopes the override to that sub-request
+// and whitelists it against the active languages — and guards against the
+// getLanguages() -> get_locale() -> 'locale' filter recursion (fatal on
+// plain front-end requests carrying the parameter). Wrapped in a closure so
+// the instance stays local — no global variables.
+(static function (): void {
+    $subRequestLocale = new \HBookAiApi\SubRequestLocale(
+        static fn (string $lang): ?string => (new \HBookAiApi\HBookBridge())->resolveLocale($lang)
+    );
+    add_filter('locale', static function (string $locale) use ($subRequestLocale): string {
+        return $subRequestLocale->filter(
+            $locale,
+            sanitize_text_field(wp_unslash((string) ($_POST['hbook-ai-locale'] ?? ''))),
+            sanitize_key(wp_unslash((string) ($_POST['action'] ?? ''))) === \HBookAiApi\LoopbackAdapter::CREATE_ACTION
+        );
+    }, 100); // after Polylang's own locale filter (priority 20)
+})();
 
 
 // Agentic discovery (ARD) and OAuth discovery (RFC 9728 protected
@@ -180,8 +188,10 @@ if (defined('WP_CLI') && WP_CLI) {
             // Older WP-CLI runtimes collapse repeated flags to the last
             // value before the command sees them; recover every --scope
             // occurrence from argv so `--scope=quote --scope=book` works
-            // everywhere.
-            foreach ((array) ($_SERVER['argv'] ?? []) as $arg) {
+            // everywhere. CLI argv is slashed like every other superglobal
+            // once WordPress is loaded, so unslash, then sanitize.
+            $argv = array_map('sanitize_text_field', (array) wp_unslash((array) ($_SERVER['argv'] ?? [])));
+            foreach ($argv as $arg) {
                 if (is_string($arg) && str_starts_with($arg, '--scope=')) {
                     $collect(substr($arg, strlen('--scope=')));
                 }

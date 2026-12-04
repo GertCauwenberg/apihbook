@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: API for HBook
-  version: 0.7.0
+  version: 0.8.0
   description: |
     AI-facing REST API for the HBook booking plugin — accommodation catalog,
     availability, pricing, coupons, quote-committed reservation creation and

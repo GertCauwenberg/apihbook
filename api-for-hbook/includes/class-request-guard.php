@@ -152,7 +152,7 @@ final class RequestGuard
         }
 
         $limits = $this->rateLimits();
-        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        $ip = sanitize_text_field(wp_unslash((string) ($_SERVER['REMOTE_ADDR'] ?? '')));
         if ($ip !== '' && !$this->limiter->hit('ip:' . $ip, (int) ($limits['ip'] ?? 240), 60)) {
             return $this->rateLimited();
         }

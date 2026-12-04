@@ -55,7 +55,7 @@ final class CaptureStore
      */
     public function capture(array $resaInfo): void
     {
-        $nonce = (string) ($_POST['hbook-ai-attempt-nonce'] ?? '');
+        $nonce = sanitize_text_field(wp_unslash((string) ($_POST['hbook-ai-attempt-nonce'] ?? '')));
         if (!preg_match('/^[a-f0-9]{1,64}$/', $nonce)) {
             return;
         }

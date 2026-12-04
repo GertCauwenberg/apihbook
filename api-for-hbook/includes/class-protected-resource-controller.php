@@ -132,7 +132,10 @@ final class ProtectedResourceController
         if ((string) \get_query_var(self::WELL_KNOWN_VAR) === '') {
             return;
         }
-        $path = (string) wp_parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+        $path = (string) wp_parse_url(
+            (string) esc_url_raw(wp_unslash((string) ($_SERVER['REQUEST_URI'] ?? ''))),
+            PHP_URL_PATH
+        );
         $prefix = self::WELL_KNOWN_PREFIX;
         if ($path !== $prefix && !str_starts_with($path, $prefix . '/')) {
             return;
