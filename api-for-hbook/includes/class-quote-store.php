@@ -4,7 +4,7 @@
  *
  * A quote snapshots the price/availability computation and is bound to the
  * authenticated client. Lifecycle: open -> consumed (single use), hard expiry
- * (20 min default at the service layer). The stored snapshot is the drift
+ * (60 min default at the service layer). The stored snapshot is the drift
  * guard's baseline.
  *
  * @package HBookAiApi

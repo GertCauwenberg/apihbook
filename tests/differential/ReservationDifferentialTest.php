@@ -227,6 +227,23 @@ final class ReservationDifferentialTest extends TestCase
         $this->assertSame(90.0, (float) $quote['quote']['deposit']);
     }
 
+    public function testQuoteTimestampsCarryTimezoneAndTtlIsSixtyMinutes(): void
+    {
+        $quote = $this->quote(self::stay());
+        $isoUtc = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/';
+        $this->assertMatchesRegularExpression($isoUtc, (string) $quote['expires_at']);
+        $this->assertMatchesRegularExpression(
+            $isoUtc,
+            (string) $quote['quote']['availability']['checked_at']
+        );
+        $this->assertEqualsWithDelta(
+            time() + \HBookAiApi\ReservationService::QUOTE_TTL,
+            (int) strtotime((string) $quote['expires_at']),
+            5,
+            'expires_at is 60 minutes after issuance'
+        );
+    }
+
     public function testQuoteRejectsUnknownParameter(): void
     {
         $stay = self::stay();
@@ -265,6 +282,16 @@ final class ReservationDifferentialTest extends TestCase
         $this->assertSame('open', $data['state']);
         $this->assertSame($quote['quote_id'], $data['quote_id']);
         $this->assertArrayHasKey('expires_at', $data);
+        $this->assertSame($quote['expires_at'], $data['expires_at']);
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/',
+            (string) $data['expires_at']
+        );
+        $snapshot = (array) $data['quote'];
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/',
+            (string) $snapshot['availability']['checked_at']
+        );
     }
 
     // ------------------------------------------------------------------

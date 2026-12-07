@@ -3,7 +3,7 @@
  * Quote -> commit booking workflow (Phase 2, brief v2 §7/§8).
  *
  * Orchestrates:
- *   - quote issuance (price + availability snapshot, 20 min TTL, single use);
+ *   - quote issuance (price + availability snapshot, 60 min TTL, single use);
  *   - server-side guest approval enforcement (guest_approved: true);
  *   - idempotency (claim state machine, fingerprint conflicts, replays);
  *   - the pre-create drift guard (recompute vs snapshot -> 409);
@@ -28,8 +28,8 @@ use RuntimeException;
 
 final class ReservationService
 {
-    /** Quote TTL in seconds (brief v2 §8: 15-30 min). */
-    public const QUOTE_TTL = 1200;
+    /** Quote TTL in seconds (60 minutes). */
+    public const QUOTE_TTL = 3600;
 
     /** Idempotency record TTL (brief v2 §7.4). */
     public const IDEMPOTENCY_TTL = 86400;
@@ -144,6 +144,7 @@ final class ReservationService
         ];
 
         $canonical = $this->canonicalRequest($request);
+        $expiresAt = gmdate('Y-m-d H:i:s', time() + self::QUOTE_TTL);
         $quoteId = $this->quotes->create($clientId, $canonical, $snapshot, self::QUOTE_TTL);
         $this->audit->record(
             'quote_created',
@@ -157,8 +158,8 @@ final class ReservationService
         return [
             'quote_id' => $quoteId,
             'state' => 'open',
-            'expires_at' => gmdate('Y-m-d H:i:s', time() + self::QUOTE_TTL),
-            'quote' => $snapshot,
+            'expires_at' => self::toIsoTimestamp($expiresAt),
+            'quote' => self::presentSnapshot($snapshot),
         ];
     }
 
@@ -183,9 +184,9 @@ final class ReservationService
         return [
             'quote_id' => $quote['quote_id'],
             'state' => $state,
-            'expires_at' => $quote['expires_at'],
+            'expires_at' => self::toIsoTimestamp((string) $quote['expires_at']),
             'request' => $quote['request'],
-            'quote' => $quote['snapshot'],
+            'quote' => self::presentSnapshot($quote['snapshot']),
         ];
     }
 
@@ -779,6 +780,37 @@ final class ReservationService
     private function isExpired(array $quote): bool
     {
         return strtotime((string) $quote['expires_at']) < time();
+    }
+
+    /**
+     * Serve a stored UTC (`Y-m-d H:i:s`) timestamp as ISO 8601 with an
+     * explicit `+00:00` offset, so quote creation/expiration times carry
+     * timezone information instead of being naive UTC strings.
+     */
+    private static function toIsoTimestamp(string $utc): string
+    {
+        $utcZone = new \DateTimeZone('UTC');
+        $time = \date_create($utc, $utcZone);
+        if ($time === false) {
+            $time = \date_create('now', $utcZone);
+        }
+        return $time->setTimezone($utcZone)->format('Y-m-d\TH:i:s+00:00');
+    }
+
+    /**
+     * Presentation copy of a quote snapshot: the creation time
+     * (`availability.checked_at`) carries timezone information.
+     *
+     * @param array<string, mixed> $snapshot
+     * @return array<string, mixed>
+     */
+    private static function presentSnapshot(array $snapshot): array
+    {
+        $checkedAt = $snapshot['availability']['checked_at'] ?? null;
+        if (is_string($checkedAt) && $checkedAt !== '') {
+            $snapshot['availability']['checked_at'] = self::toIsoTimestamp($checkedAt);
+        }
+        return $snapshot;
     }
 
     /**

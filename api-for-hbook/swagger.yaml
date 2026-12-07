@@ -74,7 +74,7 @@ info:
 
     ## Booking flow (quote → commit)
 
-    1. `POST /quotes` — issue an expiring (20 min TTL), single-use quote bound
+    1. `POST /quotes` — issue an expiring (60 min TTL), single-use quote bound
        to the authenticated client.
     2. Present the quote totals to the guest and obtain explicit approval.
     3. `POST /reservations` — commit with `quote_id`, a client-chosen
@@ -330,8 +330,8 @@ paths:
       summary: Issue an expiring, single-use quote
       description: |
         Computes the price with HBook's pricing primitives, snapshots
-        availability and stores the quote for 20 minutes
-        (`ReservationService::QUOTE_TTL` = 1200 s), bound to the authenticated
+        availability and stores the quote for 60 minutes
+        (`ReservationService::QUOTE_TTL` = 3600 s), bound to the authenticated
         client. Quotes are single-use: committing consumes them.
       operationId: createQuote
       requestBody:
@@ -1516,7 +1516,8 @@ components:
                   type: boolean
                 checked_at:
                   type: string
-                  description: UTC timestamp (Y-m-d H:i:s) of the snapshot.
+                  description: Quote creation (snapshot) time as ISO 8601 UTC with explicit offset (`Y-m-d\TH:i:s+00:00`).
+                  example: "2026-11-29T15:04:05+00:00"
 
     QuoteId:
       type: string
@@ -1566,8 +1567,8 @@ components:
           enum: [open]
         expires_at:
           type: string
-          description: Expiry timestamp UTC (`Y-m-d H:i:s`), 20 minutes after issuance.
-          example: "2026-11-29 15:04:05"
+          description: Expiry time as ISO 8601 UTC with explicit offset (`Y-m-d\TH:i:s+00:00`), 60 minutes after issuance.
+          example: "2026-11-29T16:04:05+00:00"
         quote:
           $ref: "#/components/schemas/QuoteSnapshot"
 
@@ -1582,7 +1583,8 @@ components:
           enum: [open, consumed, expired]
         expires_at:
           type: string
-          description: Expiry timestamp UTC (`Y-m-d H:i:s`).
+          description: Expiry time as ISO 8601 UTC with explicit offset (`Y-m-d\TH:i:s+00:00`).
+          example: "2026-11-29T16:04:05+00:00"
         request:
           type: object
           description: The canonical request this quote is bound to.
