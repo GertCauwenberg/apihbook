@@ -27,13 +27,24 @@ final class RequestGuard
     private ApiKeyAuth $auth;
     private RateLimiter $limiter;
 
-    /** @var array{id: string, scopes: list<string>}|null per-request memo */
-    private ?array $identity = null;
+    /** @var callable(): (?OAuthValidator)|null lazy: options read per new credential */
+    private $oauth;
 
-    public function __construct(ApiKeyAuth $auth, ?RateLimiter $limiter = null)
+    /** @var array{id: string, scopes: list<string>}|null credential resolution memo */
+    private ?array $resolved = null;
+    /** @var string|null Authorization header the memo was resolved for */
+    private ?string $resolvedFor = null;
+
+    /** @var array{id: string, scopes: list<string>}|null identity accepted by the route */
+    private ?array $identity = null;
+    /** @var string|null Authorization header the accepted identity came with */
+    private ?string $identityFor = null;
+
+    public function __construct(ApiKeyAuth $auth, ?RateLimiter $limiter = null, ?callable $oauth = null)
     {
         $this->auth = $auth;
         $this->limiter = $limiter ?? new RateLimiter();
+        $this->oauth = $oauth;
     }
 
     private function rateLimited(): WP_Error
@@ -41,7 +52,7 @@ final class RequestGuard
         return new WP_Error(
             self::ERROR_RATE_LIMITED,
             'Rate limit exceeded. Retry later.',
-            ['status' => 429, 'retry_after' => 60]
+            ['status' => 429, 'retry_after' => 60, 'details' => []]
         );
     }
 
@@ -55,15 +66,15 @@ final class RequestGuard
             return $transport;
         }
 
-        $identity = $this->identify($request);
-        $this->identity = $identity;
+        $identity = $this->resolve($request);
         if ($identity === null || !in_array($scope, $identity['scopes'], true)) {
             return new WP_Error(
                 self::ERROR_UNAUTHORIZED,
-                "A valid API key with the '{$scope}' scope is required.",
-                ['status' => 401]
+                "A valid API key or OAuth token with the '{$scope}' scope is required.",
+                ['status' => 401, 'details' => []]
             );
         }
+        $this->accept($request, $identity);
 
         $limits = $this->rateLimits();
         $perMinute = (int) ($limits[$scope] ?? 60);
@@ -75,11 +86,11 @@ final class RequestGuard
 
     /**
      * Permission callback body for public routes (the catalog): transport
-     * policy and rate limits, no credential required. A presented key that
-     * carries the scope is honored — validated and charged its own scope
-     * budget (authenticated quota). Anything else (no key, an invalid key,
-     * or a key without the scope) is treated as anonymous and draws on the
-     * per-IP budget alone.
+     * policy and rate limits, no credential required. A presented credential
+     * that carries the scope is honored — validated and charged its own
+     * scope budget (authenticated quota). Anything else (no credential, an
+     * invalid one, or one without the scope) is treated as anonymous and
+     * draws on the per-IP budget alone.
      */
     public function guardPublic(WP_REST_Request $request, string $scope = ApiKeyAuth::SCOPE_READ): bool|WP_Error
     {
@@ -88,14 +99,18 @@ final class RequestGuard
             return $transport;
         }
 
-        $identity = $this->identify($request);
+        $identity = $this->resolve($request);
         if ($identity === null || !in_array($scope, $identity['scopes'], true)) {
-            // Anonymous on this route (no key, bad key, or a key without
-            // the scope): do not memoize — clientId() must not resolve to
-            // an identity the route never accepted.
+            // Anonymous on this route: disown any earlier acceptance for
+            // this same credential — clientId() must not resolve to an
+            // identity the route never accepted.
+            if ($this->identityFor === (string) $request->get_header('authorization')) {
+                $this->identity = null;
+                $this->identityFor = null;
+            }
             return true;
         }
-        $this->identity = $identity;
+        $this->accept($request, $identity);
 
         $limits = $this->rateLimits();
         $perMinute = (int) ($limits[$scope] ?? 60);
@@ -106,10 +121,11 @@ final class RequestGuard
     }
 
     /**
-     * Permission callback body for endpoints that accept any valid key
-     * regardless of scope (the MCP endpoint: per-tool scopes are enforced
-     * by the REST routes each tool call dispatches to). Same transport
-     * policy and rate limits as authorize(), charged on the 'mcp' budget.
+     * Permission callback body for endpoints that accept any valid
+     * credential regardless of scope (the MCP endpoint: per-tool scopes are
+     * enforced by the REST routes each tool call dispatches to). Same
+     * transport policy and rate limits as authorize(), charged on the
+     * 'mcp' budget.
      */
     public function authorizeAny(WP_REST_Request $request): bool|WP_Error
     {
@@ -118,15 +134,15 @@ final class RequestGuard
             return $transport;
         }
 
-        $identity = $this->identify($request);
-        $this->identity = $identity;
+        $identity = $this->resolve($request);
         if ($identity === null) {
             return new WP_Error(
                 self::ERROR_UNAUTHORIZED,
-                'A valid API key is required.',
-                ['status' => 401]
+                'A valid API key or OAuth token is required.',
+                ['status' => 401, 'details' => []]
             );
         }
+        $this->accept($request, $identity);
 
         $limits = $this->rateLimits();
         $perMinute = (int) ($limits['mcp'] ?? 120);
@@ -143,11 +159,11 @@ final class RequestGuard
      */
     private function transportGuard(): ?WP_Error
     {
-        if ($this->httpsRequired() && !\is_ssl()) {
+        if (self::httpsRequired() && !\is_ssl()) {
             return new WP_Error(
                 self::ERROR_HTTPS_REQUIRED,
                 'HTTPS is required for this API.',
-                ['status' => 403]
+                ['status' => 403, 'details' => []]
             );
         }
 
@@ -160,31 +176,69 @@ final class RequestGuard
     }
 
     /**
-     * Stable client id (API-key hash or client label) binding quotes and
-     * idempotency keys.
+     * Stable client id (API-key hash or client label; for OAuth tokens an
+     * opaque (agent, guest) hash) binding quotes and idempotency keys.
+     * Empty unless the route accepted the presented credential — with the
+     * caller's own credential, never another request's.
      */
     public function clientId(WP_REST_Request $request): string
     {
-        if ($this->identity === null) {
-            $this->identity = $this->identify($request);
+        if ((string) $request->get_header('authorization') !== $this->identityFor) {
+            return '';
         }
         return $this->identity['id'] ?? '';
     }
 
     /**
+     * Scopes the presented credential grants (MCP tools/list visibility).
+     *
+     * @return list<string>
+     */
+    public function scopes(WP_REST_Request $request): array
+    {
+        return $this->resolve($request)['scopes'] ?? [];
+    }
+
+    /**
+     * Resolve the presented credential (API keys first, then OAuth tokens
+     * when configured). Memoized per Authorization header value: one
+     * process can serve several requests with different credentials (batch
+     * dispatch, tests) and one request never inherits another's identity.
+     *
      * @return array{id: string, scopes: list<string>}|null
      */
-    private function identify(WP_REST_Request $request): ?array
+    private function resolve(WP_REST_Request $request): ?array
     {
-        $key = $this->auth->keyFromHeader($request->get_header('authorization'));
-        return $this->auth->identify($key);
+        $header = (string) $request->get_header('authorization');
+        if ($this->resolvedFor !== $header) {
+            $key = $this->auth->keyFromHeader($header);
+            $identity = $this->auth->identify($key);
+            if ($identity === null && $key !== '' && $this->oauth !== null) {
+                $validator = ($this->oauth)();
+                $identity = $validator !== null ? $validator->identify($key) : null;
+            }
+            $this->resolved = $identity;
+            $this->resolvedFor = $header;
+        }
+        return $this->resolved;
+    }
+
+    /**
+     * Remember the identity a route accepted, for clientId().
+     *
+     * @param array{id: string, scopes: list<string>} $identity
+     */
+    private function accept(WP_REST_Request $request, array $identity): void
+    {
+        $this->identity = $identity;
+        $this->identityFor = (string) $request->get_header('authorization');
     }
 
     /**
      * HTTPS is required everywhere except explicitly local/development
      * environments (brief v2 §6: all routes HTTPS-only).
      */
-    private function httpsRequired(): bool
+    public static function httpsRequired(): bool
     {
         $env = \wp_get_environment_type();
         return (bool) \apply_filters(

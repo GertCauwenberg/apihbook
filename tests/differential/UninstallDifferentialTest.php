@@ -35,6 +35,13 @@ final class UninstallDifferentialTest extends TestCase
         // Seed state across every store surface.
         (new \HBookAiApi\QuoteStore($db))->create('client-a', ['x' => 1], ['total' => 1.0], 3600);
         (new ApiKeyAuth())->createKey(['read'], 'uninstall-test');
+        \update_option(\HBookAiApi\OAuthSettings::OPTION_NAME, [
+            'enabled' => true,
+            'issuer' => 'https://auth.example.test',
+            'audience' => 'aud',
+        ]);
+        \set_transient(\HBookAiApi\OAuthSettings::JWKS_TRANSIENT, ['keys' => []], 60);
+        \set_transient(\HBookAiApi\OAuthSettings::ISSUER_CHECK_TRANSIENT, ['issuer' => 'x'], 60);
         $this->assertNotEmpty($db->get_col("SHOW TABLES LIKE '{$db->prefix}hbook_ai_%'"));
         $this->assertNotFalse(get_option('hbook_ai_api_keys'));
         $this->assertTrue((bool) wp_next_scheduled(Schema::CRON_HOOK));
@@ -44,6 +51,9 @@ final class UninstallDifferentialTest extends TestCase
         $this->assertSame([], $db->get_col("SHOW TABLES LIKE '{$db->prefix}hbook_ai_%'"));
         $this->assertFalse(get_option('hbook_ai_api_keys'));
         $this->assertFalse(get_option('hbook_ai_loopback_status'));
+        $this->assertFalse(get_option(\HBookAiApi\OAuthSettings::OPTION_NAME));
+        $this->assertFalse(get_transient(\HBookAiApi\OAuthSettings::JWKS_TRANSIENT));
+        $this->assertFalse(get_transient(\HBookAiApi\OAuthSettings::ISSUER_CHECK_TRANSIENT));
         $this->assertFalse(get_option(Schema::OPTION_DB_VERSION));
         $this->assertFalse(wp_next_scheduled(Schema::CRON_HOOK));
     }

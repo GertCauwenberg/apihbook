@@ -11,11 +11,16 @@ API keys: `wp hbook-ai-key create --scope=quote --scope=book --client=agent-1`
 (revoke with `wp hbook-ai-key revoke <key>`; reservation tokens via
 `wp hbook-ai-token revoke <resa_id>`). Tested against HBook 2.2.1 only.
 The catalog (`GET /accommodations`, `/accommodations/{id}`, `/languages`,
-`/customer-fields`) is public — no key; everything else requires one.
-Every 401 carries a `WWW-Authenticate: Bearer resource_metadata=...`
-challenge pointing at the RFC 9728 protected-resource metadata
+`/customer-fields`) is public — no key; everything else requires a Bearer
+credential. In addition to API keys, the API accepts OAuth access tokens
+(RS256 JWTs) from a configured authorization server (Settings > API for
+HBook, issuer + audience — enter the issuer exactly as the server
+publishes it, including Auth0's trailing slash) — that path lets guests
+book through their own AI agents without an API key. Every 401 carries a
+`WWW-Authenticate: Bearer resource_metadata=...` challenge pointing at the
+RFC 9728 protected-resource metadata
 (`GET /hbook-ai/v1/oauth-protected-resource.json`; `/.well-known/oauth-protected-resource`
-with pretty permalinks) — the discovery surface OAuth support will build on.
+with pretty permalinks), which advertises the authorization server.
 Deactivating the plugin keeps all data; **deleting** it removes everything 
 it created — its six `wp_hbook_ai_*` tables (incl. the audit/capture provenance), 
 its options (API keys) and the cleanup cron — via `uninstall.php`. 

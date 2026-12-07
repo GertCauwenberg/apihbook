@@ -87,16 +87,30 @@ final class ProtectedResourceDifferentialTest extends TestCase
         $this->assertSame(404, $response->get_status());
     }
 
-    public function testAuthorizationServersComeFromTheFilter(): void
+    public function testAuthorizationServersComeFromTheFilterOnceOAuthIsConfigured(): void
     {
         $servers = static fn (array $list): array => array_merge($list, ['https://auth.example/']);
+        $configured = ['enabled' => true, 'issuer' => 'https://issuer.example/', 'audience' => self::apiUrl()];
+        $previous = \get_option(\HBookAiApi\OAuthSettings::OPTION_NAME, null);
         \add_filter('hbook_ai_authorization_servers', $servers, 20);
         try {
+            \update_option(\HBookAiApi\OAuthSettings::OPTION_NAME, $configured);
             $doc = (array) $this->metadata()->get_data();
+            $this->assertSame(['https://issuer.example/', 'https://auth.example/'], (array) $doc['authorization_servers']);
+
+            // Unconfigured OAuth advertises nothing, whatever the filter adds:
+            // every token would be refused.
+            \update_option(\HBookAiApi\OAuthSettings::OPTION_NAME, ['enabled' => false] + $configured);
+            $doc = (array) $this->metadata()->get_data();
+            $this->assertSame([], (array) $doc['authorization_servers']);
         } finally {
             \remove_filter('hbook_ai_authorization_servers', $servers, 20);
+            if ($previous === null) {
+                \delete_option(\HBookAiApi\OAuthSettings::OPTION_NAME);
+            } else {
+                \update_option(\HBookAiApi\OAuthSettings::OPTION_NAME, $previous);
+            }
         }
-        $this->assertContains('https://auth.example/', (array) $doc['authorization_servers']);
     }
 
     public function testMetadataEndpointsArePublic(): void

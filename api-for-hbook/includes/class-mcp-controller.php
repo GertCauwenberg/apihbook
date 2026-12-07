@@ -29,12 +29,10 @@ final class McpController
     /** Request body ceiling (JSON-RPC messages are small). */
     public const MAX_BODY_BYTES = 65536;
 
-    private ApiKeyAuth $auth;
     private RequestGuard $guard;
 
-    public function __construct(ApiKeyAuth $auth, RequestGuard $guard)
+    public function __construct(RequestGuard $guard)
     {
-        $this->auth = $auth;
         $this->guard = $guard;
     }
 
@@ -78,14 +76,14 @@ final class McpController
     }
 
     /**
-     * Any valid key opens the endpoint; per-tool scopes are enforced by the
+     * Any valid credential opens the endpoint; per-tool scopes are enforced by the
      * REST routes each tool call dispatches to (and in tools/list).
      */
     public function requireKey(WP_REST_Request $request): bool|WP_Error
     {
         // Body cap before any rate budget is charged on it.
         if (strlen((string) $request->get_body()) > self::MAX_BODY_BYTES) {
-            return new WP_Error('mcp_payload_too_large', 'Request body too large.', ['status' => 413]);
+            return new WP_Error('mcp_payload_too_large', 'Request body too large.', ['status' => 413, 'details' => []]);
         }
         return $this->guard->authorizeAny($request);
     }
@@ -98,7 +96,7 @@ final class McpController
         return new WP_Error(
             'mcp_method_not_allowed',
             'The MCP endpoint accepts POST only; this server offers no server-initiated streams.',
-            ['status' => 405]
+            ['status' => 405, 'details' => []]
         );
     }
 
@@ -154,7 +152,7 @@ final class McpController
             && strtolower((string) $sent['host']) === strtolower((string) ($home['host'] ?? ''))
             && $sentPort === $homePort;
         if (!$valid) {
-            return new WP_Error('mcp_invalid_origin', 'Invalid Origin header.', ['status' => 403]);
+            return new WP_Error('mcp_invalid_origin', 'Invalid Origin header.', ['status' => 403, 'details' => []]);
         }
         return null;
     }
@@ -176,7 +174,7 @@ final class McpController
             return new WP_Error(
                 'mcp_not_acceptable',
                 'Accept must list both application/json and text/event-stream.',
-                ['status' => 406]
+                ['status' => 406, 'details' => []]
             );
         }
         return null;
@@ -252,14 +250,13 @@ final class McpController
     }
 
     /**
-     * Scopes the presented key grants (tools/list visibility).
+     * Scopes the presented credential grants (tools/list visibility) —
+     * API keys and OAuth tokens resolve through the same guard.
      *
      * @return list<string>
      */
     private function scopes(WP_REST_Request $request): array
     {
-        $key = $this->auth->keyFromHeader($request->get_header('authorization'));
-        $identity = $this->auth->identify($key);
-        return $identity !== null ? array_values((array) $identity['scopes']) : [];
+        return $this->guard->scopes($request);
     }
 }

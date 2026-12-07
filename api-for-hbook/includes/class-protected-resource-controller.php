@@ -34,6 +34,13 @@ final class ProtectedResourceController
     private const WELL_KNOWN_PATTERN = '^\.well-known/oauth-protected-resource(?:/(.*))?$';
     private const REST_ROUTE = '/oauth-protected-resource.json';
 
+    private ?RequestGuard $guard;
+
+    public function __construct(?RequestGuard $guard = null)
+    {
+        $this->guard = $guard;
+    }
+
     /**
      * The /.well-known rewrite (run on init and before flushing).
      */
@@ -48,7 +55,7 @@ final class ProtectedResourceController
             [
                 'methods' => 'GET',
                 'callback' => [$this, 'serveMetadata'],
-                'permission_callback' => '__return_true', // public discovery metadata
+                'permission_callback' => [$this, 'requirePublic'],
                 'args' => [
                     'resource' => [
                         'description' => 'Resource identifier to describe (RFC 8707). '
@@ -104,6 +111,19 @@ final class ProtectedResourceController
     }
 
     /**
+     * Discovery metadata is public — but it steers clients to the
+     * authorization server, so it obeys the transport policy (HTTPS and
+     * rate limits) like everything else. No guard (bare construction) is
+     * treated as fully public.
+     *
+     * @return bool|\WP_Error
+     */
+    public function requirePublic(WP_REST_Request $request)
+    {
+        return $this->guard !== null ? $this->guard->guardPublic($request) : true;
+    }
+
+    /**
      * REST fallback for the well-known lookup (always reachable, pretty
      * permalinks or not — which is why the 401 challenges reference it).
      *
@@ -115,7 +135,7 @@ final class ProtectedResourceController
         $resource = $requested === '' ? self::apiUrl() : $requested;
         $doc = $this->metadata($resource);
         if ($doc === null) {
-            return new WP_Error('not_found', 'Unknown resource identifier.', ['status' => 404]);
+            return new WP_Error('not_found', 'Unknown resource identifier.', ['status' => 404, 'details' => []]);
         }
         return new WP_REST_Response($doc, 200, ['Access-Control-Allow-Origin' => '*']);
     }
@@ -140,8 +160,18 @@ final class ProtectedResourceController
         if ($path !== $prefix && !str_starts_with($path, $prefix . '/')) {
             return;
         }
-        $resource = $this->resourceForSuffix(ltrim(substr($path, strlen($prefix)), '/'));
         \header('Content-Type: application/json; charset=UTF-8');
+        if (RequestGuard::httpsRequired() && !\is_ssl()) {
+            \status_header(403);
+            // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Static JSON on a JSON endpoint.
+            echo \wp_json_encode([
+                'code' => 'https_required',
+                'message' => 'HTTPS is required for this API.',
+                'data' => ['status' => 403, 'details' => []],
+            ]);
+            exit;
+        }
+        $resource = $this->resourceForSuffix(ltrim(substr($path, strlen($prefix)), '/'));
         \header('Access-Control-Allow-Origin: *');
         if ($resource === null) {
             \status_header(404);
@@ -193,23 +223,35 @@ final class ProtectedResourceController
     }
 
     /**
-     * The authorization servers for this resource. Empty by default: the
-     * plugin validates API keys itself today and becomes an OAuth
-     * resource server in a later phase; until an issuer is configured
-     * (via this filter) the metadata advertises none.
+     * The authorization servers for this resource: the configured issuer
+     * (OAuthSettings) by default — the filter may replace or extend the
+     * list. Empty, filter included, unless OAuth is fully configured
+     * (enabled, issuer and audience — OAuthSettings::isConfigured(), the
+     * same gate token validation uses): advertising an issuer while every
+     * token is refused sends clients through a sign-in that can never
+     * succeed. Note that only the configured issuer's tokens are ever
+     * validated; servers the filter adds are advertised, not trusted. The
+     * plugin validates API keys itself either way.
      *
      * @return list<string>
      */
     private function authorizationServers(): array
     {
+        $config = OAuthSettings::config();
+        if (!OAuthSettings::isConfigured($config)) {
+            return [];
+        }
         $servers = [];
-        foreach ((array) \apply_filters('hbook_ai_authorization_servers', []) as $server) {
-            $server = trim((string) $server);
+        foreach ((array) \apply_filters('hbook_ai_authorization_servers', [$config['issuer']]) as $server) {
+            if (!is_string($server)) {
+                continue;
+            }
+            $server = trim($server);
             if ($server !== '') {
                 $servers[] = $server;
             }
         }
-        return $servers;
+        return array_values(array_unique($servers));
     }
 
     public static function apiUrl(): string

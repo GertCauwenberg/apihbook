@@ -48,11 +48,14 @@ final class RestController
     private ?AvailabilityService $availability = null;
     private ?QuoteCalculator $quotes = null;
 
-    public function __construct(HBookBridge $bridge, ApiKeyAuth $auth)
+    /**
+     * @param callable(): (?OAuthValidator)|null $oauth lazy OAuth validator provider
+     */
+    public function __construct(HBookBridge $bridge, ApiKeyAuth $auth, ?callable $oauth = null)
     {
         $this->bridge = $bridge;
         $this->auth = $auth;
-        $this->guard = new RequestGuard($auth);
+        $this->guard = new RequestGuard($auth, null, $oauth);
     }
 
     public function registerRoutes(): void

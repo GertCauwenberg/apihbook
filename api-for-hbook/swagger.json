@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "API for HBook",
-    "version": "0.8.0",
-    "description": "AI-facing REST API for the HBook booking plugin — accommodation catalog,\navailability, pricing, coupons, quote-committed reservation creation and\nreservation read-back.\n\nAll routes live under the `hbook-ai/v1` namespace on the WordPress REST\nAPI (`{site}/wp-json`).\n\n## Authentication\n\nThe catalog (`GET /accommodations`, `GET /accommodations/{id}`,\n`GET /languages`, `GET /customer-fields`) is public — no credential\nrequired. Everything else takes Bearer API keys\n(`Authorization: Bearer hai_...`), issued and revoked via WP-CLI\n(`wp hbook-ai-key create|revoke`). Every key carries one or more\nscopes:\n\n| Scope   | Grants                                                            |\n|---------|-------------------------------------------------------------------|\n| `read`  | availability, price, coupons, reservation read-back               |\n| `quote` | `POST /quotes`, `GET /quotes/{id}`                                |\n| `book`  | `POST /reservations`                                              |\n\nA **client label** groups several keys under one identity: quotes and\nidempotency keys bind to the client, not to individual keys. HTTPS is\nrequired (403 `https_required`) outside local/development environments.\n\nEvery 401 answers with `WWW-Authenticate: Bearer\nresource_metadata=\"...\"` pointing at the RFC 9728 protected-resource\nmetadata (`GET /hbook-ai/v1/oauth-protected-resource.json`, or the\n`/.well-known/oauth-protected-resource` lookup), which advertises the\nauthorization servers OAuth clients should use — empty until an issuer\nis configured, since API keys are the credential today.\n\n## Rate limits\n\nFixed 60-second windows: `read` 120/min, `quote` 10/min, `book` 5/min per\nkey and scope, plus 240/min per IP (charged even for unauthenticated\nrequests). Exceeding a window returns 429 `rate_limited`\n(`data.retry_after`, seconds).\n\n## Error model\n\nEvery error is the WordPress `WP_Error` envelope:\n\n```json\n{\n  \"code\": \"<stable_id>\",\n  \"message\": \"Human-readable message.\",\n  \"data\": { \"status\": 400, \"details\": [\"<stable_id>\", ...] }\n}\n```\n\nThe stable machine-readable contract is `code` plus `data.details[]`\nentries. Validation failures use `code: validation_failed` with per-field\ncodes in `data.details[]`; business-rule failures carry their own `code`.\nRich payloads (drift totals, allowed languages, retry hints) ride along in\n`data`. Errors never leak customer or reservation data.\n\n## Booking flow (quote → commit)\n\n1. `POST /quotes` — issue an expiring (20 min TTL), single-use quote bound\n   to the authenticated client.\n2. Present the quote totals to the guest and obtain explicit approval.\n3. `POST /reservations` — commit with `quote_id`, a client-chosen\n   `idempotency_key`, `guest_approved: true` and validated `guest` details.\n\nSafety is enforced server-side: quote binding and lifecycle, guest\napproval, idempotent retries (safe to retry with the same key; a different\npayload on the same key is a 409), a pre-create price-drift guard\n(re-approval required on change) and unknown-outcome recovery. Quote and\npricing totals are computed with HBook's own pricing primitives.\n\n## MCP & agentic discovery\n\nThe same surface is exposed to agents over the Model Context Protocol\n(`POST /hbook-ai/v1/mcp`, protocol revision 2026-07-28, streamable HTTP,\nstateless) with one tool per endpoint. Tool calls dispatch onto these\nREST routes: identical keys, scopes, rate limits and error envelopes.\nThe site's agentic resources are advertised per the ARD spec at\n`/.well-known/ard.json` (REST fallback `GET /hbook-ai/v1/ard.json`);\nthis document is served at `GET /hbook-ai/v1/openapi.json`.\n",
+    "version": "0.9.0",
+    "description": "AI-facing REST API for the HBook booking plugin — accommodation catalog,\navailability, pricing, coupons, quote-committed reservation creation and\nreservation read-back.\n\nAll routes live under the `hbook-ai/v1` namespace on the WordPress REST\nAPI (`{site}/wp-json`).\n\n## Authentication\n\nThe catalog (`GET /accommodations`, `GET /accommodations/{id}`,\n`GET /languages`, `GET /customer-fields`) is public — no credential\nrequired. Everything else takes a Bearer credential: an API key\n(`Authorization: Bearer hai_...`), issued and revoked via WP-CLI\n(`wp hbook-ai-key create|revoke`), or an OAuth access token (see\nbelow). Every credential carries one or more scopes:\n\n| Scope   | Grants                                                            |\n|---------|-------------------------------------------------------------------|\n| `read`  | availability, price, coupons, reservation read-back               |\n| `quote` | `POST /quotes`, `GET /quotes/{id}`                                |\n| `book`  | `POST /reservations`                                              |\n\nA **client label** groups several keys under one identity: quotes and\nidempotency keys bind to the client, not to individual keys. HTTPS is\nrequired (403 `https_required`) outside local/development environments.\n\n## OAuth access tokens\n\nThe API is also an OAuth resource server: it accepts RS256 JWT access\ntokens issued by the authorization server configured under\nSettings > API for HBook (issuer URL + audience — Auth0 and friends).\n`iss` must match the configured issuer, `aud` the configured audience,\nand the token must carry the `read`, `quote` and/or `book` scopes in\nits `scope`/`permissions` claims. Quotes and idempotency keys bind to\nan opaque (agent, guest) identity derived from the token.\n\nEvery 401 answers with `WWW-Authenticate: Bearer\nresource_metadata=\"...\"` pointing at the RFC 9728 protected-resource\nmetadata (`GET /hbook-ai/v1/oauth-protected-resource.json`, or the\n`/.well-known/oauth-protected-resource` lookup), which advertises the\nconfigured authorization server (none listed until an issuer is\nconfigured).\n\n## Rate limits\n\nFixed 60-second windows: `read` 120/min, `quote` 10/min, `book` 5/min per\nkey and scope, plus 240/min per IP (charged even for unauthenticated\nrequests). Exceeding a window returns 429 `rate_limited`\n(`data.retry_after`, seconds).\n\n## Error model\n\nEvery error is the WordPress `WP_Error` envelope:\n\n```json\n{\n  \"code\": \"<stable_id>\",\n  \"message\": \"Human-readable message.\",\n  \"data\": { \"status\": 400, \"details\": [\"<stable_id>\", ...] }\n}\n```\n\nThe stable machine-readable contract is `code` plus `data.details[]`\nentries. Validation failures use `code: validation_failed` with per-field\ncodes in `data.details[]`; business-rule failures carry their own `code`.\nRich payloads (drift totals, allowed languages, retry hints) ride along in\n`data`. Errors never leak customer or reservation data.\n\n## Booking flow (quote → commit)\n\n1. `POST /quotes` — issue an expiring (20 min TTL), single-use quote bound\n   to the authenticated client.\n2. Present the quote totals to the guest and obtain explicit approval.\n3. `POST /reservations` — commit with `quote_id`, a client-chosen\n   `idempotency_key`, `guest_approved: true` and validated `guest` details.\n\nSafety is enforced server-side: quote binding and lifecycle, guest\napproval, idempotent retries (safe to retry with the same key; a different\npayload on the same key is a 409), a pre-create price-drift guard\n(re-approval required on change) and unknown-outcome recovery. Quote and\npricing totals are computed with HBook's own pricing primitives.\n\n## MCP & agentic discovery\n\nThe same surface is exposed to agents over the Model Context Protocol\n(`POST /hbook-ai/v1/mcp`, protocol revision 2026-07-28, streamable HTTP,\nstateless) with one tool per endpoint. Tool calls dispatch onto these\nREST routes: identical keys, scopes, rate limits and error envelopes.\nThe site's agentic resources are advertised per the ARD spec at\n`/.well-known/ard.json` (REST fallback `GET /hbook-ai/v1/ard.json`);\nthis document is served at `GET /hbook-ai/v1/openapi.json`.\n",
     "license": {
       "name": "GPL-2.0-or-later",
       "url": "https://www.gnu.org/licenses/gpl-2.0.html"
@@ -24,6 +24,9 @@
   "security": [
     {
       "bearerAuth": []
+    },
+    {
+      "oauthAuth": []
     }
   ],
   "tags": [
@@ -754,11 +757,14 @@
           "Reservations"
         ],
         "summary": "Retrieve a reservation (access-token protected)",
-        "description": "Requires BOTH the `read` scope on the API key AND the one-time\nreservation access token (returned by `POST /reservations`) in the\n`X-Reservation-Token` header. The alphanum reference alone is never\nsufficient.\n",
+        "description": "Requires BOTH the `read` scope on the presented credential AND the\none-time reservation access token (returned by `POST /reservations`)\nin the `X-Reservation-Token` header. The alphanum reference alone is\nnever sufficient.\n",
         "operationId": "getReservation",
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "oauthAuth": []
           }
         ],
         "parameters": [
@@ -1156,6 +1162,12 @@
         "scheme": "bearer",
         "bearerFormat": "hai_<hex>",
         "description": "API key as `Authorization: Bearer hai_...`. Keys are created via\nWP-CLI (`wp hbook-ai-key create --scope=quote,book --client=agent-1`)\nand carry the `read`, `quote` and/or `book` scopes.\n"
+      },
+      "oauthAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "OAuth access token as `Authorization: Bearer <jwt>` (RS256). Issued\nby the authorization server configured under Settings > API for\nHBook; must carry this API's audience and the `read`, `quote`\nand/or `book` scopes.\n"
       }
     },
     "parameters": {
@@ -1231,7 +1243,7 @@
         }
       },
       "Unauthorized": {
-        "description": "`hbook_ai_unauthorized` — missing, invalid or revoked API key, or the\nkey lacks the required scope (`read`, `quote` or `book`). Always\ncarries `WWW-Authenticate: Bearer resource_metadata=\"...\"` pointing\nat the RFC 9728 protected-resource metadata.\n",
+        "description": "`hbook_ai_unauthorized` — missing, invalid or revoked credential\n(API key or OAuth token), or it lacks the required scope (`read`,\n`quote` or `book`). Always carries `WWW-Authenticate: Bearer\nresource_metadata=\"...\"` pointing at the RFC 9728 protected-resource\nmetadata.\n",
         "content": {
           "application/json": {
             "schema": {
@@ -1239,7 +1251,7 @@
             },
             "example": {
               "code": "hbook_ai_unauthorized",
-              "message": "A valid API key with the 'read' scope is required.",
+              "message": "A valid API key or OAuth token with the 'read' scope is required.",
               "data": {
                 "status": 401,
                 "details": []
@@ -2669,7 +2681,7 @@
           },
           "authorization_servers": {
             "type": "array",
-            "description": "OAuth authorization server issuer URLs (RFC 8414). Empty until an\nissuer is configured — API keys are the credential today.\n",
+            "description": "OAuth authorization server issuer URLs (RFC 8414), as configured\nunder Settings > API for HBook. Empty until an issuer is\nconfigured.\n",
             "items": {
               "type": "string"
             }

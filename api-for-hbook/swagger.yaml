@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: API for HBook
-  version: 0.8.0
+  version: 0.9.0
   description: |
     AI-facing REST API for the HBook booking plugin — accommodation catalog,
     availability, pricing, coupons, quote-committed reservation creation and
@@ -15,10 +15,10 @@ info:
 
     The catalog (`GET /accommodations`, `GET /accommodations/{id}`,
     `GET /languages`, `GET /customer-fields`) is public — no credential
-    required. Everything else takes Bearer API keys
+    required. Everything else takes a Bearer credential: an API key
     (`Authorization: Bearer hai_...`), issued and revoked via WP-CLI
-    (`wp hbook-ai-key create|revoke`). Every key carries one or more
-    scopes:
+    (`wp hbook-ai-key create|revoke`), or an OAuth access token (see
+    below). Every credential carries one or more scopes:
 
     | Scope   | Grants                                                            |
     |---------|-------------------------------------------------------------------|
@@ -30,12 +30,22 @@ info:
     idempotency keys bind to the client, not to individual keys. HTTPS is
     required (403 `https_required`) outside local/development environments.
 
+    ## OAuth access tokens
+
+    The API is also an OAuth resource server: it accepts RS256 JWT access
+    tokens issued by the authorization server configured under
+    Settings > API for HBook (issuer URL + audience — Auth0 and friends).
+    `iss` must match the configured issuer, `aud` the configured audience,
+    and the token must carry the `read`, `quote` and/or `book` scopes in
+    its `scope`/`permissions` claims. Quotes and idempotency keys bind to
+    an opaque (agent, guest) identity derived from the token.
+
     Every 401 answers with `WWW-Authenticate: Bearer
     resource_metadata="..."` pointing at the RFC 9728 protected-resource
     metadata (`GET /hbook-ai/v1/oauth-protected-resource.json`, or the
     `/.well-known/oauth-protected-resource` lookup), which advertises the
-    authorization servers OAuth clients should use — empty until an issuer
-    is configured, since API keys are the credential today.
+    configured authorization server (none listed until an issuer is
+    configured).
 
     ## Rate limits
 
@@ -99,6 +109,7 @@ servers:
 
 security:
   - bearerAuth: []
+  - oauthAuth: []
 
 tags:
   - name: Catalog
@@ -630,13 +641,14 @@ paths:
       tags: [Reservations]
       summary: Retrieve a reservation (access-token protected)
       description: |
-        Requires BOTH the `read` scope on the API key AND the one-time
-        reservation access token (returned by `POST /reservations`) in the
-        `X-Reservation-Token` header. The alphanum reference alone is never
-        sufficient.
+        Requires BOTH the `read` scope on the presented credential AND the
+        one-time reservation access token (returned by `POST /reservations`)
+        in the `X-Reservation-Token` header. The alphanum reference alone is
+        never sufficient.
       operationId: getReservation
       security:
         - bearerAuth: []
+        - oauthAuth: []
       parameters:
         - name: reference
           in: path
@@ -936,6 +948,15 @@ components:
         API key as `Authorization: Bearer hai_...`. Keys are created via
         WP-CLI (`wp hbook-ai-key create --scope=quote,book --client=agent-1`)
         and carry the `read`, `quote` and/or `book` scopes.
+    oauthAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        OAuth access token as `Authorization: Bearer <jwt>` (RS256). Issued
+        by the authorization server configured under Settings > API for
+        HBook; must carry this API's audience and the `read`, `quote`
+        and/or `book` scopes.
 
   parameters:
     Page:
@@ -995,17 +1016,18 @@ components:
                   allowed: [en, fr, de]
     Unauthorized:
       description: |
-        `hbook_ai_unauthorized` — missing, invalid or revoked API key, or the
-        key lacks the required scope (`read`, `quote` or `book`). Always
-        carries `WWW-Authenticate: Bearer resource_metadata="..."` pointing
-        at the RFC 9728 protected-resource metadata.
+        `hbook_ai_unauthorized` — missing, invalid or revoked credential
+        (API key or OAuth token), or it lacks the required scope (`read`,
+        `quote` or `book`). Always carries `WWW-Authenticate: Bearer
+        resource_metadata="..."` pointing at the RFC 9728 protected-resource
+        metadata.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
           example:
             code: hbook_ai_unauthorized
-            message: A valid API key with the 'read' scope is required.
+            message: A valid API key or OAuth token with the 'read' scope is required.
             data:
               status: 401
               details: []
@@ -1945,8 +1967,9 @@ components:
         authorization_servers:
           type: array
           description: |
-            OAuth authorization server issuer URLs (RFC 8414). Empty until an
-            issuer is configured — API keys are the credential today.
+            OAuth authorization server issuer URLs (RFC 8414), as configured
+            under Settings > API for HBook. Empty until an issuer is
+            configured.
           items:
             type: string
         scopes_supported:
