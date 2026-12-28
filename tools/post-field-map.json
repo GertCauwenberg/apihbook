@@ -1,6 +1,6 @@
 {
   "meta": {
-    "hbook_version": "2.2.1",
+    "hbook_version": "2.2.2",
     "source_archive": "hbook.zip",
     "description": "Machine-readable $_POST field map for the guest path of hb_create_resa(). Companion to docs/phase-0/02-post-field-map.md. Verified by tools/check_field_map.py.",
     "note": "Read-only reference to copyrighted third-party source. Do not copy HBook code into this project."

@@ -335,7 +335,7 @@ def map_signature(pattern: str, kind: str) -> tuple[str, ...]:
 
 
 def _check_version(source: Path, version: str) -> list[str]:
-    """Verify the plugin header version with exact matching (2.2.1 ≠ 2.2.10)."""
+    """Verify the plugin header version with exact matching (2.2.2 ≠ 2.2.20)."""
     try:
         main_plugin = load_member(source, "hbook/hbook.php")
     except FileNotFoundError as error:

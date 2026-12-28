@@ -1,8 +1,8 @@
 === API for HBook ===
 Contributors: gertc
 Requires at least: 7.0
-Tested up to: 7.1
-Stable tag: 0.9.0
+Tested up to: 7.2
+Stable tag: 0.9.1
 Requires PHP: 8.0
 License: GPL v2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -81,7 +81,7 @@ Full documentation in the included openapi file
 == Notes ==
 
 The maintainer of this plugin is in no way associated with Maestrel.
-The plugin has been tested with HBook 2.2.1
+The plugin has been tested with HBook 2.2.1 and 2.2.2
 
 == Installation ==
 First make sure you have installed and activated the HBook plugin.
@@ -101,6 +101,11 @@ This will create a key that provides complete access to all endpoints.
 Note, an MCP server will always need a key, even if it only wants to access 
 public endpoints.
 == Changelog ==
+0.9.1:
+   - Tested with HBook 2.2.2 and WordPress 7.2
+   - Declare HBook as a required plugin
+   - Validate country/state/province codes against HBook's supported ISO lists (HBook 2.2.2 behavior)
+
 0.9:
    - OAuth resource-server support: accept RS256 access tokens from a configured authorization server (Settings > API for HBook)
 

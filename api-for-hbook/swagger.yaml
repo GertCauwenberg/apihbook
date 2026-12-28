@@ -1677,12 +1677,12 @@ components:
           additionalProperties: true
         usa_state_iso:
           type: string
-          pattern: "^[A-Z]{2}$"
-          description: US state code; only when the country field value is US.
+          pattern: "^US-[A-Z]{2}$"
+          description: HBook US state code (e.g. `US-CA`); only when the country field value is US.
         canada_province_iso:
           type: string
-          pattern: "^[A-Z]{2}$"
-          description: Canadian province code; only when the country field value is CA.
+          pattern: "^CA-[A-Z]{2}$"
+          description: HBook Canadian province code (e.g. `CA-ON`); only when the country field value is CA.
 
     ReservationCreateRequest:
       type: object

@@ -234,7 +234,7 @@ class EndToEndCheckTest(unittest.TestCase):
         (hbook / "front-end").mkdir(parents=True)
         (hbook / "utils").mkdir()
         (hbook / "hbook.php").write_text(
-            "<?php\n/**\n * Plugin Name: HBook\n * Version: 2.2.1\n */\n"
+            "<?php\n/**\n * Plugin Name: HBook\n * Version: 2.2.2\n */\n"
         )
         (hbook / "front-end" / "front-end-ajax-actions.php").write_text(
             "<?php\nclass HbFrontEndAjaxActions {\n" + create_resa_body + "\n}\n"
@@ -253,7 +253,7 @@ class EndToEndCheckTest(unittest.TestCase):
 
     def _write_map(self, root: Path, fields: list[dict[str, object]]) -> Path:
         spec = {
-            "meta": {"hbook_version": "2.2.1"},
+            "meta": {"hbook_version": "2.2.2"},
             "functions": {
                 "hb_create_resa": {
                     "file": "hbook/front-end/front-end-ajax-actions.php",
@@ -386,14 +386,14 @@ class EndToEndCheckTest(unittest.TestCase):
         self.assertTrue(any("version" in p for p in problems))
 
     def test_version_prefix_is_not_accepted(self) -> None:
-        # 2.2.1 must not match a 2.2.10 plugin header.
+        # 2.2.2 must not match a 2.2.20 plugin header.
         root = self._build_source(
             "    public function hb_create_resa() {\n"
             "        $a = $_POST['hb-details-check-in'];\n"
             "    }"
         )
         (root / "hbook" / "hbook.php").write_text(
-            "<?php\n/**\n * Plugin Name: HBook\n * Version: 2.2.10\n */\n"
+            "<?php\n/**\n * Plugin Name: HBook\n * Version: 2.2.20\n */\n"
         )
         map_path = self._write_map(
             root,

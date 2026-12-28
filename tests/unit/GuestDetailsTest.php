@@ -63,10 +63,15 @@ final class GuestDetailsTest extends TestCase
     /**
      * @return array{0: ?GuestDetails, 1: list<string>}
      */
-    private static function build(array $input): array
+    private static function build(array $input, array $locationChoices = []): array
     {
         $schema = self::schema();
-        return GuestDetails::fromInput($input, $schema['customer'], $schema['booking']);
+        return GuestDetails::fromInput(
+            $input,
+            $schema['customer'],
+            $schema['booking'],
+            $locationChoices
+        );
     }
 
     public function testValidInputProducesDetails(): void
@@ -233,10 +238,93 @@ final class GuestDetailsTest extends TestCase
         $this->assertContains(GuestDetails::INVALID_FIELD_VALUE, $errors);
     }
 
+    public function testCountryIsoMustBeInHBookCountryList(): void
+    {
+        $choices = ['country_iso' => ['US', 'CA']];
+        [, $errors] = self::build(array_merge(self::validInput(), [
+            'fields' => [
+                'first_name' => 'Jane',
+                'last_name' => 'Doe',
+                'country_iso' => 'ZZ',
+            ],
+        ]), $choices);
+        $this->assertContains(GuestDetails::INVALID_FIELD_VALUE, $errors);
+
+        [$details, $errors] = self::build(array_merge(self::validInput(), [
+            'fields' => [
+                'first_name' => 'Jane',
+                'last_name' => 'Doe',
+                'country_iso' => 'US',
+            ],
+        ]), $choices);
+        $this->assertSame([], $errors);
+        $this->assertSame('US', $details->postFields()['hb_country_iso']);
+    }
+
+    public function testUsaStateMustBeInHBookStateList(): void
+    {
+        [, $errors] = self::build(array_merge(self::validInput(), [
+            'fields' => [
+                'first_name' => 'Jane',
+                'last_name' => 'Doe',
+                'country_iso' => 'US',
+            ],
+            'usa_state_iso' => 'US-ZZ',
+        ]), [
+            'country_iso' => ['US'],
+            'usa_state_iso' => ['US-CA', 'US-NY'],
+        ]);
+        $this->assertContains(GuestDetails::INVALID_FIELD_VALUE, $errors);
+
+        [$details, $errors] = self::build(array_merge(self::validInput(), [
+            'fields' => [
+                'first_name' => 'Jane',
+                'last_name' => 'Doe',
+                'country_iso' => 'US',
+            ],
+            'usa_state_iso' => 'US-CA',
+        ]), [
+            'country_iso' => ['US'],
+            'usa_state_iso' => ['US-CA', 'US-NY'],
+        ]);
+        $this->assertSame([], $errors);
+        $this->assertSame('US-CA', $details->postFields()['hb_usa_state_iso']);
+    }
+
+    public function testCanadaProvinceMustBeInHBookProvinceList(): void
+    {
+        [, $errors] = self::build(array_merge(self::validInput(), [
+            'fields' => [
+                'first_name' => 'Jane',
+                'last_name' => 'Doe',
+                'country_iso' => 'CA',
+            ],
+            'canada_province_iso' => 'CA-ZZ',
+        ]), [
+            'country_iso' => ['CA'],
+            'canada_province_iso' => ['CA-ON', 'CA-QC'],
+        ]);
+        $this->assertContains(GuestDetails::INVALID_FIELD_VALUE, $errors);
+
+        [$details, $errors] = self::build(array_merge(self::validInput(), [
+            'fields' => [
+                'first_name' => 'Jane',
+                'last_name' => 'Doe',
+                'country_iso' => 'CA',
+            ],
+            'canada_province_iso' => 'CA-ON',
+        ]), [
+            'country_iso' => ['CA'],
+            'canada_province_iso' => ['CA-ON', 'CA-QC'],
+        ]);
+        $this->assertSame([], $errors);
+        $this->assertSame('CA-ON', $details->postFields()['hb_canada_province_iso']);
+    }
+
     public function testUsaStateRequiresUsCountry(): void
     {
         [, $errors] = self::build(array_merge(self::validInput(), [
-            'usa_state_iso' => 'CA',
+            'usa_state_iso' => 'US-CA',
         ]));
         $this->assertContains(GuestDetails::INVALID_FIELD_VALUE, $errors);
     }
@@ -249,16 +337,29 @@ final class GuestDetailsTest extends TestCase
                 'last_name' => 'Doe',
                 'country_iso' => 'US',
             ],
-            'usa_state_iso' => 'CA',
+            'usa_state_iso' => 'US-CA',
         ]));
         $this->assertSame([], $errors);
-        $this->assertSame('CA', $details->postFields()['hb_usa_state_iso']);
+        $this->assertSame('US-CA', $details->postFields()['hb_usa_state_iso']);
     }
 
     public function testCanadaProvinceRequiresCaCountry(): void
     {
         [, $errors] = self::build(array_merge(self::validInput(), [
-            'canada_province_iso' => 'ON',
+            'canada_province_iso' => 'CA-ON',
+        ]));
+        $this->assertContains(GuestDetails::INVALID_FIELD_VALUE, $errors);
+    }
+
+    public function testRegionCodesMustUseHBookCanonicalFormat(): void
+    {
+        [, $errors] = self::build(array_merge(self::validInput(), [
+            'fields' => [
+                'first_name' => 'Jane',
+                'last_name' => 'Doe',
+                'country_iso' => 'US',
+            ],
+            'usa_state_iso' => 'CA',
         ]));
         $this->assertContains(GuestDetails::INVALID_FIELD_VALUE, $errors);
     }

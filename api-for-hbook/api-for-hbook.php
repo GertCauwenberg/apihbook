@@ -2,8 +2,9 @@
 /**
  * Plugin Name: API for HBook
  * Description: AI-facing REST API over HBook — availability, pricing, quotes and quote-committed reservation creation.
- * Version: 0.9.0
+ * Version: 0.9.1
  * Requires PHP: 8.0
+ * Requires Plugins: hbook
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  *

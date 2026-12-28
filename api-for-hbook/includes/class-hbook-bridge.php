@@ -1,6 +1,6 @@
 <?php
 /**
- * WordPress-side bridge to HBook 2.2.1.
+ * WordPress-side bridge to HBook (tested: 2.2.1, 2.2.2).
  *
  * Implements HBookGateway against real HBook classes and adds the access
  * strategy from docs/phase-0/01: construct our own HbDataBaseActions /
@@ -18,7 +18,11 @@ use RuntimeException;
 
 final class HBookBridge implements HBookGateway
 {
-    public const TESTED_VERSION = '2.2.1';
+    /** Latest HBook release verified by the test suite. */
+    public const LATEST_TESTED_VERSION = '2.2.2';
+
+    /** HBook releases this bridge is compatible with. */
+    public const TESTED_VERSIONS = ['2.2.1', self::LATEST_TESTED_VERSION];
 
     private ?object $hbdb = null;
     private ?object $utils = null;
@@ -75,7 +79,7 @@ final class HBookBridge implements HBookGateway
     }
 
     /**
-     * Exact version check (brief v2 §14): method-shape checks alone cannot
+     * Allowlist version check (brief v2 §14): method-shape checks alone cannot
      * detect changed semantics in a newer HBook release.
      */
     private function assertVersion(): void
@@ -88,10 +92,10 @@ final class HBookBridge implements HBookGateway
         if (!preg_match('/^\s*\*?\s*Version:\s*([0-9.]+)\s*$/m', $header, $match)) {
             throw new RuntimeException('HBook version could not be determined');
         }
-        if ($match[1] !== self::TESTED_VERSION) {
+        if (!in_array($match[1], self::TESTED_VERSIONS, true)) {
             // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Diagnostic surfaces only through the esc_html()'d admin notice or a generic REST internal error.
             throw new RuntimeException(
-                "HBook version drift: expected " . self::TESTED_VERSION
+                "HBook version drift: expected one of " . implode(', ', self::TESTED_VERSIONS)
                 . ", found {$match[1]}"
             );
             // phpcs:enable
@@ -115,7 +119,7 @@ final class HBookBridge implements HBookGateway
     public function utils()
     {
         if ($this->utils === null) {
-            $this->utils = new \HbUtils($this->db(), self::TESTED_VERSION);
+            $this->utils = new \HbUtils($this->db(), self::LATEST_TESTED_VERSION);
         }
         return $this->utils;
     }
@@ -311,6 +315,29 @@ final class HBookBridge implements HBookGateway
         /** @var list<array<string, mixed>> $fields */
         $fields = $this->db()->get_customer_form_fields();
         return $fields;
+    }
+
+    /**
+     * ISO codes HBook accepts for the location selects. HBook 2.2.2 now
+     * validates submitted country/state/province values against these lists,
+     * so the API rejects unknown codes up front instead of letting HBook
+     * silently blank them.
+     *
+     * @return array<string, list<string>>
+     */
+    public function getLocationChoices(): array
+    {
+        $countries = $this->utils()->countries;
+        $choices = [];
+        $sources = [
+            'country_iso' => $countries->countries['en'] ?? [],
+            'usa_state_iso' => $countries->usa_states ?? [],
+            'canada_province_iso' => $countries->canada_provinces ?? [],
+        ];
+        foreach ($sources as $key => $values) {
+            $choices[$key] = array_map('strval', array_keys((array) $values));
+        }
+        return $choices;
     }
 
     /**

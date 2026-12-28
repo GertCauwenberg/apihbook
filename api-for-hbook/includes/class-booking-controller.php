@@ -209,11 +209,11 @@ final class BookingController
                         'type' => 'object',
                     ],
                     'usa_state_iso' => [
-                        'description' => 'US state code; only when the country field value is US.',
+                        'description' => 'HBook US state code (e.g. US-CA); only when the country field value is US.',
                         'type' => 'string',
                     ],
                     'canada_province_iso' => [
-                        'description' => 'Canadian province code; only when the country field value is CA.',
+                        'description' => 'HBook Canadian province code (e.g. CA-ON); only when the country field value is CA.',
                         'type' => 'string',
                     ],
                 ],

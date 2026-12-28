@@ -9,7 +9,7 @@ AI-facing REST API for the HBook booking plugin — availability, pricing, quote
 `hbook-ai/v1` REST API. 
 API keys: `wp hbook-ai-key create --scope=quote --scope=book --client=agent-1`
 (revoke with `wp hbook-ai-key revoke <key>`; reservation tokens via
-`wp hbook-ai-token revoke <resa_id>`). Tested against HBook 2.2.1 only.
+`wp hbook-ai-token revoke <resa_id>`). Tested against HBook 2.2.1 and 2.2.2.
 The catalog (`GET /accommodations`, `/accommodations/{id}`, `/languages`,
 `/customer-fields`) is public — no key; everything else requires a Bearer
 credential. In addition to API keys, the API accepts OAuth access tokens

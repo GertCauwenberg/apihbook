@@ -4,7 +4,7 @@
  *
  * Original re-implementation of the *semantics* documented in
  * docs/phase-0/04-rules-semantics.md, which is the normative spec derived
- * from the (read-only, proprietary) HBook 2.2.1 plugin. No HBook code is
+ * from the (read-only, proprietary) HBook 2.2.x plugin. No HBook code is
  * copied; behavior is verified for parity by the differential harness.
  *
  * @package HBookAiApi

@@ -143,7 +143,7 @@ final class Oracles
     private static function utils()
     {
         if (self::$utils === null) {
-            self::$utils = new \HbUtils(self::db(), '2.2.1');
+            self::$utils = new \HbUtils(self::db(), \HBookAiApi\HBookBridge::LATEST_TESTED_VERSION);
         }
         return self::$utils;
     }

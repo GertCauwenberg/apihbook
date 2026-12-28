@@ -660,6 +660,64 @@ final class ReservationDifferentialTest extends TestCase
         $this->assertContains('unknown_field', (array) $error['data']['details']);
     }
 
+    public function testLocationCodesAreValidatedAgainstHBookLists(): void
+    {
+        $quote = $this->quote(self::stay());
+
+        // Unknown country code (valid ISO shape, absent from HBook's list).
+        $error = $this->errorFrom($this->call('POST', '/reservations', [
+            'quote_id' => $quote['quote_id'],
+            'idempotency_key' => self::idemKey('location-bad-country'),
+            'guest_approved' => true,
+            'guest' => array_merge(self::guest('location@example.com'), [
+                'fields' => [
+                    'first_name' => 'Jane',
+                    'last_name' => 'Doe',
+                    'country_iso' => 'ZZ',
+                ],
+            ]),
+        ], self::$bookKey));
+        $this->assertNotNull($error);
+        $this->assertSame('validation_failed', $error['code']);
+        $this->assertContains('invalid_field_value', (array) $error['data']['details']);
+
+        // HBook stores region codes in US-XX / CA-XX form, not two-letter form.
+        $error = $this->errorFrom($this->call('POST', '/reservations', [
+            'quote_id' => $quote['quote_id'],
+            'idempotency_key' => self::idemKey('location-short-state'),
+            'guest_approved' => true,
+            'guest' => array_merge(self::guest('location@example.com'), [
+                'fields' => [
+                    'first_name' => 'Jane',
+                    'last_name' => 'Doe',
+                    'country_iso' => 'US',
+                ],
+                'usa_state_iso' => 'CA',
+            ]),
+        ], self::$bookKey));
+        $this->assertNotNull($error);
+        $this->assertSame('validation_failed', $error['code']);
+        $this->assertContains('invalid_field_value', (array) $error['data']['details']);
+
+        // Canonical codes pass validation and are stored as submitted.
+        $created = $this->createReservation($quote, self::idemKey('location-ok'), [
+            'email' => 'location@example.com',
+            'fields' => [
+                'first_name' => 'Jane',
+                'last_name' => 'Doe',
+                'country_iso' => 'US',
+            ],
+            'usa_state_iso' => 'US-CA',
+        ]);
+        $hbdb = new \HbDataBaseActions();
+        $row = $hbdb->get_resa_by_alphanum((string) $created['reservation']['reference']);
+        $this->assertIsArray($row);
+        $customer = $hbdb->get_single('customers', (int) $row['customer_id']);
+        $info = json_decode((string) $customer['info'], true);
+        $this->assertSame('US', $info['country_iso']);
+        $this->assertSame('US-CA', $info['usa_state_iso']);
+    }
+
     public function testMultiAccommodationInputIsRejected(): void
     {
         $stay = self::stay();
@@ -762,7 +820,7 @@ final class ReservationDifferentialTest extends TestCase
 
         // HBook's own cleanup runs on init (brief v2 §7.4); offline bookings
         // must survive it (docs/phase-0/09 §9.3 #9).
-        $utils = new \HbUtils(new \HbDataBaseActions(), '2.2.1');
+        $utils = new \HbUtils(new \HbDataBaseActions(), \HBookAiApi\HBookBridge::LATEST_TESTED_VERSION);
         $utils->check_delete_uncompleted_resa();
 
         $row = (new \HbDataBaseActions())->get_resa_by_alphanum((string) $created['reservation']['reference']);

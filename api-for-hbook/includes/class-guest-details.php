@@ -90,12 +90,25 @@ final class GuestDetails
      *        usa_state_iso?, canada_province_iso?}
      * @param list<array<string, mixed>> $customerFields
      * @param list<array<string, mixed>> $bookingFields
+     * @param array<string, list<string>> $locationChoices allowed ISO codes
+     *        keyed country_iso / usa_state_iso / canada_province_iso
+     *        (empty list = shape-only validation)
      * @return array{0: self|null, 1: list<string>} details (null on errors)
      *         and stable error codes
      */
-    public static function fromInput(array $input, array $customerFields, array $bookingFields): array
-    {
+    public static function fromInput(
+        array $input,
+        array $customerFields,
+        array $bookingFields,
+        array $locationChoices = []
+    ): array {
         $errors = [];
+        $allowedLocations = [];
+        foreach (['country_iso', 'usa_state_iso', 'canada_province_iso'] as $key) {
+            if (isset($locationChoices[$key]) && is_array($locationChoices[$key])) {
+                $allowedLocations[$key] = array_map('strval', $locationChoices[$key]);
+            }
+        }
 
         foreach (array_keys($input) as $key) {
             if (!in_array($key, self::ALLOWED_INPUT_KEYS, true)) {
@@ -164,15 +177,27 @@ final class GuestDetails
         // HBook; docs/phase-0/02 §2.1).
         $regionValues = [];
         $countryIso = isset($scalarValues['country_iso']) ? $scalarValues['country_iso'] : '';
+        if (
+            $countryIso !== ''
+            && !empty($allowedLocations['country_iso'])
+            && !in_array($countryIso, $allowedLocations['country_iso'], true)
+        ) {
+            $errors[] = self::INVALID_FIELD_VALUE;
+        }
         foreach (['usa_state_iso' => 'US', 'canada_province_iso' => 'CA'] as $key => $country) {
             if (!isset($input[$key])) {
                 continue;
             }
             $value = $input[$key];
+            $pattern = $key === 'usa_state_iso' ? '/^US-[A-Z]{2}$/' : '/^CA-[A-Z]{2}$/';
             if (
                 $countryIso !== $country
                 || !is_string($value)
-                || !preg_match('/^[A-Z]{2}$/', $value)
+                || !preg_match($pattern, $value)
+                || (
+                    !empty($allowedLocations[$key])
+                    && !in_array($value, $allowedLocations[$key], true)
+                )
             ) {
                 $errors[] = self::INVALID_FIELD_VALUE;
                 continue;

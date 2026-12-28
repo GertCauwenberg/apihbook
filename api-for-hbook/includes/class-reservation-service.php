@@ -225,7 +225,8 @@ final class ReservationService
         [$guest, $guestErrors] = GuestDetails::fromInput(
             $guestInput,
             $this->bridge->getCustomerFormFields(),
-            $this->bridge->getBookingInfoFormFields()
+            $this->bridge->getBookingInfoFormFields(),
+            $this->bridge->getLocationChoices()
         );
         if ($guest === null) {
             throw new BookingException(
